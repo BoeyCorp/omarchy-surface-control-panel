@@ -135,6 +135,7 @@ name. Device names change between kernel versions.
 
 | Feature | Linux mechanism | UI control |
 |---|---|---|
+| Map touch to a monitor | Hyprland `input.touchdevice.output` (`touch.output` in `config.toml`; empty writes `[[Auto]]`) | Dropdown |
 | Touchscreen on/off | iptsd `[Touchscreen] Disable` | Toggle |
 | Palm rejection | iptsd `[Touchscreen] DisableOnPalm` | Toggle |
 | Off near the pen | iptsd `[Touchscreen] DisableOnStylus` | Toggle |

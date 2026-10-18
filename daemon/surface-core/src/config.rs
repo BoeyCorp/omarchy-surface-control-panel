@@ -36,6 +36,7 @@ pub struct Config {
     pub version: u32,
     pub pen: Pen,
     pub dial: Dial,
+    pub touch: Touch,
 }
 
 impl Default for Config {
@@ -44,8 +45,19 @@ impl Default for Config {
             version: CONFIG_VERSION,
             pen: Pen::default(),
             dial: Dial::default(),
+            touch: Touch::default(),
         }
     }
+}
+
+/// Touchscreen settings that Hyprland applies. The iptsd settings (palm
+/// rejection) are system-wide and live in `touch.rs`, not here.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Touch {
+    /// Monitor name, for example `eDP-1`. Empty lets Hyprland pick the
+    /// monitor that the touchscreen belongs to.
+    pub output: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -345,6 +357,12 @@ impl Config {
                 )));
             }
         }
+        if self.touch.output.chars().any(|c| c.is_control()) {
+            return Err(invalid(
+                "touch.output",
+                "must not contain control characters",
+            ));
+        }
         self.validate_dial()
     }
 
@@ -542,6 +560,19 @@ mod tests {
             .with_path("pen.output", parse_cli_value("1"))
             .unwrap();
         assert_eq!(config.pen.output, "1");
+    }
+
+    #[test]
+    fn set_touch_output() {
+        let config = Config::default()
+            .with_path("touch.output", parse_cli_value("eDP-1"))
+            .unwrap();
+        assert_eq!(config.touch.output, "eDP-1");
+        assert!(
+            Config::default()
+                .with_path("touch.output", Value::String("a\nb".into()))
+                .is_err()
+        );
     }
 
     #[test]

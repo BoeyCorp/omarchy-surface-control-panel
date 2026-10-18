@@ -48,7 +48,7 @@ Panel {
   readonly property var rows: tab === "dial"
     ? ["tab", "dialMode", "dialEnabled", "dialMenu", "dialHaptics", "dialHold"]
     : tab === "touch"
-      ? ["tab", "touchscreen", "disable_on_palm", "disable_on_stylus"]
+      ? ["tab", "touchOutput", "touchscreen", "disable_on_palm", "disable_on_stylus"]
       : ["tab", "output", "orientation", "leftHanded", "click", "double_click", "hold"]
   property int rowIndex: 0
   property bool cursorActive: false
@@ -187,6 +187,7 @@ Panel {
     else if (row === "dialMenu") setDial("menu", !config.dial.menu)
     else if (row === "dialHaptics") setDial("haptics", !config.dial.haptics)
     else if (row === "output") outputDropdown.open()
+    else if (row === "touchOutput") touchOutputDropdown.open()
     else if (row === "leftHanded") setPen("left_handed", !config.pen.left_handed)
     else if (row === "orientation") setPen("transform", (Number(config.pen.transform) + 1) % 4)
     else {
@@ -374,6 +375,25 @@ Panel {
             visible: root.configReady && root.tab === "touch"
             width: parent.width
             spacing: Style.space(10)
+
+            PanelSectionHeader {
+              text: "TOUCH · DISPLAY"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Dropdown {
+              id: touchOutputDropdown
+              width: parent.width
+              label: "Map touch to"
+              fontFamily: root.fontFamily
+              foreground: root.foreground
+              options: Model.monitorOptions(daemon.monitors, root.configReady ? root.config.touch.output : "", "Automatic")
+              value: root.configReady ? String(root.config.touch.output) : ""
+              hasCursor: root.hasCursor("touchOutput")
+              onHovered: function(h) { if (h) root.cursorActive = false }
+              onChanged: function(v) { daemon.set("touch.output", v) }
+            }
 
             PanelSectionHeader {
               text: "TOUCH · TOUCHSCREEN (iptsd)"

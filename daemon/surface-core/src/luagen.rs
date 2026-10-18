@@ -1,7 +1,7 @@
 //! Generates `~/.config/hypr/surface.lua` from the config.
 //!
-//! The file holds only the `input.tablet` settings and the Pen top button
-//! binds, so it does not fight with other tools (Hyprforge) that write other
+//! The file holds only the `input.tablet` and `input.touchdevice` settings,
+//! the Dial menu layer rule, and the Pen top button binds, so it does not fight with other tools (Hyprforge) that write other
 //! `input` keys.
 
 use crate::config::Config;
@@ -16,6 +16,9 @@ pub const PEN_HOLD_KEYS: &str = "SUPER + code:196";
 
 /// The layer-shell namespace of the Dial menu in `DialOverlay.qml`.
 pub const DIAL_MENU_NAMESPACE: &str = "omarchy-surface-dial";
+
+/// The Hyprland value that maps the touchscreen to its own monitor.
+pub const TOUCH_OUTPUT_AUTO: &str = "[[Auto]]";
 
 pub fn generate(config: &Config) -> String {
     let pen = &config.pen;
@@ -38,6 +41,12 @@ pub fn generate(config: &Config) -> String {
         "      active_area_position = {},",
         lua_vec2(pen.active_area_position)
     );
+    out.push_str("    },\n    touchdevice = {\n");
+    let touch_output = match config.touch.output.trim() {
+        "" => TOUCH_OUTPUT_AUTO,
+        name => name,
+    };
+    let _ = writeln!(out, "      output = {},", lua_string(touch_output));
     out.push_str("    },\n  },\n})\n");
     // The Dial menu must show at once, as Omarchy's own menus do.
     let _ = writeln!(
@@ -126,6 +135,7 @@ mod tests {
     fn default_config_output() {
         let lua = generate(&Config::default());
         assert!(lua.contains("output = \"\","));
+        assert!(lua.contains("touchdevice = {\n      output = \"[[Auto]]\","));
         assert!(lua.contains("active_area_size = { 0, 0 },"));
         assert!(lua.contains(r#"surface_bind("SUPER + code:198", "Surface Pen: click", "omarchy-capture-screenshot")"#));
         assert!(!lua.contains("code:197"));
@@ -153,5 +163,13 @@ mod tests {
             r#"surface_bind("SUPER + code:196", "Surface Pen: hold", "notify-send \"hi\"")"#
         ));
         assert!(lua.contains("active_area_size = { 120.5, 80 },"));
+    }
+
+    #[test]
+    fn touch_output_maps_to_monitor() {
+        let mut config = Config::default();
+        config.touch.output = "DP-2".into();
+        let lua = generate(&config);
+        assert!(lua.contains("touchdevice = {\n      output = \"DP-2\","));
     }
 }

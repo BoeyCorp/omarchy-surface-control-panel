@@ -37,7 +37,7 @@ enum Command {
     Set { path: String, value: String },
     /// Read the config file again, add the Hyprland hook if missing, and reload Hyprland.
     Apply,
-    /// List monitors for `pen.output`.
+    /// List monitors for `pen.output` and `touch.output`.
     Monitors,
     /// Show the Dial state, or change the Dial mode (for example `scroll`).
     Dial { mode: Option<String> },
@@ -63,6 +63,7 @@ enum Command {
 
 const AFTER_SET: &str = "Examples:
   omarchy-surface set pen.output eDP-1
+  omarchy-surface set touch.output eDP-1
   omarchy-surface set pen.transform 1
   omarchy-surface set pen.left_handed true
   omarchy-surface set pen.active_area_size '[200, 130]'

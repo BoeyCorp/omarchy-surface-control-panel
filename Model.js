@@ -43,8 +43,10 @@ function buttons() {
 
 // Dropdown options for `pen.output`. A configured monitor that is not
 // connected stays in the list, so the dropdown never shows a blank value.
-function monitorOptions(monitors, current) {
-  var options = [{ value: "", label: "All monitors" }]
+// `emptyLabel` names the empty value: "All monitors" for the pen. For touch,
+// the empty value lets Hyprland pick the monitor of the touchscreen.
+function monitorOptions(monitors, current, emptyLabel) {
+  var options = [{ value: "", label: emptyLabel || "All monitors" }]
   var list = monitors || []
   var found = current === "" || current === undefined || current === null
   for (var i = 0; i < list.length; i++) {

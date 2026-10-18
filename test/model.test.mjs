@@ -26,6 +26,11 @@ test("a configured monitor that is not connected stays in the list", () => {
   assert.equal(Model.monitorOptions(null, "eDP-1").length, 2)
 })
 
+test("touch monitor options name the empty value", () => {
+  const options = Model.monitorOptions([{ name: "eDP-1" }], "", "Automatic")
+  assert.deepEqual(plain(options[0]), { value: "", label: "Automatic" })
+})
+
 test("accessory state combines input devices and BlueZ", () => {
   const inputs = [{ kind: "pen", name: "Surface Pen Keyboard", devnode: "/dev/input/event262" }]
   const bt = [
