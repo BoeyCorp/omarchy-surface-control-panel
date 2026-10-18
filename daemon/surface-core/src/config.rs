@@ -35,6 +35,7 @@ pub enum ConfigError {
 pub struct Config {
     pub version: u32,
     pub pen: Pen,
+    pub dial: Dial,
 }
 
 impl Default for Config {
@@ -42,6 +43,7 @@ impl Default for Config {
         Self {
             version: CONFIG_VERSION,
             pen: Pen::default(),
+            dial: Dial::default(),
         }
     }
 }
@@ -148,6 +150,119 @@ impl ActionKind {
     ];
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dial {
+    /// surfaced grabs the Dial and runs the actions. If false, the Dial
+    /// sends its raw events to the desktop.
+    pub enabled: bool,
+    /// The modes, in the order that press and hold goes through them.
+    pub modes: Vec<DialMode>,
+    /// Detents per full turn. The Dial reports one step per detent.
+    pub detents: u16,
+    /// A haptic click on each detent, and a buzz on a mode change.
+    pub haptics: bool,
+    /// Press and hold time in ms that opens the mode menu. 0 turns it off.
+    pub hold_ms: u32,
+    /// Press and hold shows the radial mode menu. If false, or if the shell
+    /// plugin is not running, press and hold goes to the next mode.
+    pub menu: bool,
+    /// Percent per detent.
+    pub volume_step: u8,
+    /// Percent per detent.
+    pub brightness_step: u8,
+    /// Wheel clicks per detent.
+    pub scroll_lines: u8,
+    pub custom: DialCustom,
+}
+
+impl Default for Dial {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            modes: vec![
+                DialMode::Volume,
+                DialMode::Brightness,
+                DialMode::Scroll,
+                DialMode::Media,
+            ],
+            detents: 36,
+            haptics: true,
+            hold_ms: 500,
+            menu: true,
+            volume_step: 2,
+            brightness_step: 2,
+            scroll_lines: 1,
+            custom: DialCustom::default(),
+        }
+    }
+}
+
+pub const DIAL_DETENTS: std::ops::RangeInclusive<u16> = 6..=360;
+pub const DIAL_HOLD_MS: std::ops::RangeInclusive<u32> = 200..=3000;
+
+/// Shell commands for the `custom` mode. An empty command does nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DialCustom {
+    pub clockwise: String,
+    pub counterclockwise: String,
+    pub press: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DialMode {
+    Volume,
+    Brightness,
+    Scroll,
+    Zoom,
+    Workspace,
+    Media,
+    UndoRedo,
+    Custom,
+}
+
+impl DialMode {
+    pub const ALL: [DialMode; 8] = [
+        DialMode::Volume,
+        DialMode::Brightness,
+        DialMode::Scroll,
+        DialMode::Zoom,
+        DialMode::Workspace,
+        DialMode::Media,
+        DialMode::UndoRedo,
+        DialMode::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DialMode::Volume => "Volume",
+            DialMode::Brightness => "Brightness",
+            DialMode::Scroll => "Scroll",
+            DialMode::Zoom => "Zoom",
+            DialMode::Workspace => "Workspace",
+            DialMode::Media => "Media",
+            DialMode::UndoRedo => "Undo / redo",
+            DialMode::Custom => "Custom",
+        }
+    }
+
+    /// A Nerd Font glyph. The Omarchy OSD shows an unknown icon name as text.
+    pub fn icon(self) -> &'static str {
+        match self {
+            DialMode::Volume => "\u{f057e}",
+            DialMode::Brightness => "\u{f00e0}",
+            DialMode::Scroll => "\u{f037d}",
+            DialMode::Zoom => "\u{f0349}",
+            DialMode::Workspace => "\u{f056e}",
+            DialMode::Media => "\u{f075a}",
+            DialMode::UndoRedo => "\u{f054c}",
+            DialMode::Custom => "\u{f0493}",
+        }
+    }
+}
+
 impl Config {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         // Read the version first, so a newer file gives a clear error and not
@@ -199,6 +314,49 @@ impl Config {
                     "pen.top_button.{name}: action is `command`, but `pen.top_button.{name}.command` is empty"
                 )));
             }
+        }
+        self.validate_dial()
+    }
+
+    fn validate_dial(&self) -> Result<(), ConfigError> {
+        let dial = &self.dial;
+        if dial.modes.is_empty() {
+            return Err(invalid("dial.modes", "needs at least one mode"));
+        }
+        for (i, mode) in dial.modes.iter().enumerate() {
+            if dial.modes[..i].contains(mode) {
+                return Err(invalid(
+                    "dial.modes",
+                    &format!("`{}` is in the list two times", mode_name(*mode)),
+                ));
+            }
+        }
+        if !DIAL_DETENTS.contains(&dial.detents) {
+            return Err(invalid("dial.detents", "must be 6-360"));
+        }
+        if dial.hold_ms != 0 && !DIAL_HOLD_MS.contains(&dial.hold_ms) {
+            return Err(invalid("dial.hold_ms", "must be 0 (off) or 200-3000"));
+        }
+        for (path, value) in [
+            ("dial.volume_step", dial.volume_step),
+            ("dial.brightness_step", dial.brightness_step),
+        ] {
+            if !(1..=25).contains(&value) {
+                return Err(invalid(path, "must be 1-25"));
+            }
+        }
+        if !(1..=10).contains(&dial.scroll_lines) {
+            return Err(invalid("dial.scroll_lines", "must be 1-10"));
+        }
+        let custom = &dial.custom;
+        if dial.modes.contains(&DialMode::Custom)
+            && [&custom.clockwise, &custom.counterclockwise, &custom.press]
+                .iter()
+                .all(|c| c.trim().is_empty())
+        {
+            return Err(ConfigError::Invalid(
+                "dial.modes has `custom`, but all `dial.custom` commands are empty".into(),
+            ));
         }
         Ok(())
     }
@@ -261,6 +419,13 @@ impl Config {
         config.validate()?;
         Ok(config)
     }
+}
+
+fn mode_name(mode: DialMode) -> String {
+    serde_json::to_value(mode)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn invalid(path: &str, reason: &str) -> ConfigError {
@@ -390,5 +555,46 @@ mod tests {
         assert_eq!(config.get_path("pen.transform").unwrap(), json!(0));
         assert_eq!(config.get_path("").unwrap(), config.to_value());
         assert!(config.get_path("pen.nope").is_err());
+    }
+
+    #[test]
+    fn dial_defaults_and_modes() {
+        let config = Config::from_toml("[dial]\nmodes = [\"zoom\", \"undo-redo\"]\n").unwrap();
+        assert_eq!(config.dial.modes, vec![DialMode::Zoom, DialMode::UndoRedo]);
+        assert_eq!(config.dial.detents, 36);
+        let config = config
+            .with_path("dial.modes", json!(["workspace"]))
+            .unwrap();
+        assert_eq!(config.dial.modes, vec![DialMode::Workspace]);
+    }
+
+    #[test]
+    fn dial_values_are_checked() {
+        let config = Config::default();
+        assert!(config.with_path("dial.modes", json!([])).is_err());
+        assert!(
+            config
+                .with_path("dial.modes", json!(["zoom", "zoom"]))
+                .is_err()
+        );
+        assert!(config.with_path("dial.modes", json!(["spin"])).is_err());
+        assert!(config.with_path("dial.detents", json!(5)).is_err());
+        assert!(config.with_path("dial.hold_ms", json!(100)).is_err());
+        assert!(config.with_path("dial.hold_ms", json!(0)).is_ok());
+        assert!(config.with_path("dial.volume_step", json!(0)).is_err());
+        assert!(config.with_path("dial.modes", json!(["custom"])).is_err());
+        let config = config
+            .with_path("dial.custom.press", json!("notify-send hi"))
+            .unwrap();
+        assert!(config.with_path("dial.modes", json!(["custom"])).is_ok());
+    }
+
+    #[test]
+    fn every_dial_mode_has_a_label_and_icon() {
+        for mode in DialMode::ALL {
+            assert!(!mode.label().is_empty());
+            assert!(!mode.icon().is_empty());
+            assert!(!mode_name(mode).is_empty());
+        }
     }
 }

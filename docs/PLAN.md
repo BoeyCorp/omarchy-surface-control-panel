@@ -121,7 +121,7 @@ Action presets for the top button:
 | Rotate actions | `surfaced` reads `REL_DIAL` and grabs the device | Mode list |
 | Modes | Volume, brightness, scroll, zoom, workspace, media, undo/redo, custom | Dropdown + reorder |
 | Press action | `BTN_0` short press | Dropdown per mode |
-| Mode switch | Press and hold → radial overlay | Toggle + hold time slider |
+| Mode switch | Press and hold → radial overlay, turn, press to confirm | Toggle + hold time slider |
 | Per-app modes | Hyprland `activewindow` events | Table: window class → mode |
 | Sensitivity | Detents per step | PanelSlider |
 | Haptics | hidraw output report | Toggle + strength slider + "Test" |
@@ -174,9 +174,23 @@ changes device values (`[Config]`) from `/usr/share/iptsd`.
 
 ### Dial radial overlay
 
-- A ring at the pointer with 4–8 mode icons in theme colors.
-- Rotate to select. Release to confirm. Each detent gives one haptic click.
-- If the daemon is not running, the overlay does not open.
+- Press and hold the Dial (`dial.hold_ms`, default 500 ms) to open a ring of
+  the modes in `dial.modes`, at the pointer. Near a screen edge, the ring
+  moves inward, so that all of it stays on the screen.
+- Turn to move the selection: one item for each 20° of rotation. Each detent
+  gives one haptic click.
+- Press the Dial to confirm. The Dial buzzes, and the new mode starts.
+- Hold again, or wait 8 s, to close the ring with no change.
+- `surfaced` owns the menu state and sends `dial-menu` events. The plugin
+  service `DialOverlay.qml` only draws them. It subscribes with
+  `overlay: true`.
+- If no overlay client is connected, or `dial.menu` is false, press and hold
+  goes to the next mode and shows the OSD.
+- `surface.lua` turns off the Hyprland layer animation for the
+  `omarchy-surface-dial` namespace, so the ring shows at once.
+- Development note: the shell caches a service component. After a change to
+  `DialOverlay.qml`, run `omarchy-restart-shell`. A plugin rescan is not
+  sufficient.
 
 ### Entry points
 

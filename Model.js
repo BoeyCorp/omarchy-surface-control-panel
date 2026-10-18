@@ -127,3 +127,24 @@ function buttonCommand(config, key) {
   var button = pen && pen.top_button ? pen.top_button[key] : null
   return button ? String(button.command || "") : ""
 }
+
+// Center of item `index` on the Dial menu ring, relative to the ring center.
+// Item 0 is at the top, and the items go clockwise, as the Dial turns.
+function menuPoint(index, count, radius) {
+  var n = Math.max(1, count)
+  var angle = (index / n) * 2 * Math.PI - Math.PI / 2
+  return { x: radius * Math.cos(angle), y: radius * Math.sin(angle) }
+}
+
+// Top-left corner of the ring, so that its center is at the pointer but all
+// of the ring stays on the screen. Without a pointer, center it.
+function ringOrigin(pointer, size, screenWidth, screenHeight, margin) {
+  function place(center, span) {
+    var low = margin
+    var high = span - size - margin
+    if (high < low) return Math.round((span - size) / 2)
+    return Math.round(Math.max(low, Math.min(high, center - size / 2)))
+  }
+  if (!pointer) return { x: place(screenWidth / 2, screenWidth), y: place(screenHeight / 2, screenHeight) }
+  return { x: place(Number(pointer.x), screenWidth), y: place(Number(pointer.y), screenHeight) }
+}

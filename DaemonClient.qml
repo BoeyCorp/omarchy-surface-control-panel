@@ -11,6 +11,11 @@ Item {
   readonly property int apiVersion: 1
   property string socketPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000") + "/omarchy-surface.sock"
   property bool active: true
+  // Tell surfaced that this client shows the Dial mode menu.
+  property bool overlay: false
+  // Fetch the config, status, and monitors after `hello`. The overlay needs
+  // only the events.
+  property bool loadState: true
 
   readonly property bool connected: socket.connected
   // True after surfaced accepted `hello`. Send no other request before this.
@@ -25,6 +30,10 @@ Item {
   property var monitors: []
   property string lastError: ""
   property var warnings: []
+  // The last `dial` event: {connected, haptics_available, mode, modes, error}.
+  property var dial: null
+  // The last `dial-menu` event: {open, selected, mode, modes: [{id, label, icon}]}.
+  property var dialMenu: null
 
   property int _nextId: 1
   property var _pending: ({})
@@ -61,6 +70,7 @@ Item {
       if (error) return
       root.status = result
       root.devices = result.devices || []
+      if (result.dial) root.dial = result.dial
     })
   }
 
@@ -99,6 +109,8 @@ Item {
     if (msg.event !== undefined) {
       if (msg.event === "config") root.config = msg.data
       else if (msg.event === "devices") root.devices = msg.data || []
+      else if (msg.event === "dial") root.dial = msg.data
+      else if (msg.event === "dial-menu") root.dialMenu = msg.data
       return
     }
     if (!(msg.id in _pending)) return
@@ -119,7 +131,8 @@ Item {
       root.daemonVersion = result.version || ""
       root.ready = true
       root.lastError = ""
-      root.call("subscribe", {}, null)
+      root.call("subscribe", { overlay: root.overlay }, null)
+      if (!root.loadState) return
       root.call("get", { path: "" }, function(r, e) { if (!e) root.config = r })
       root.refreshStatus()
       root.refreshMonitors()
@@ -130,6 +143,7 @@ Item {
     var waiting = _pending
     _pending = ({})
     ready = false
+    dialMenu = null
     for (var id in waiting)
       if (waiting[id]) waiting[id](null, "surfaced closed the connection")
   }

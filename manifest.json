@@ -6,9 +6,11 @@
   "author": "BoeyCorp & contributors",
   "license": "MIT",
   "description": "Control and configure Microsoft Surface accessories: the Surface Pen and the Surface Dial. Needs the surfaced daemon (AUR: omarchy-surface).",
-  "kinds": ["bar-widget"],
+  "kinds": ["bar-widget", "service"],
+  "keepLoaded": true,
   "entryPoints": {
-    "barWidget": "Panel.qml"
+    "barWidget": "Panel.qml",
+    "service": "DialOverlay.qml"
   },
   "barWidget": {
     "displayName": "Surface",

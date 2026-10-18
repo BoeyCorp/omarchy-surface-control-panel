@@ -10,12 +10,24 @@
 //!
 //! Methods:
 //! - `hello {api}` → `{api, version}`
-//! - `status` → `{version, api, config_path, surface_lua, hook_installed, hyprland, devices}`
+//! - `status` → `{version, api, config_path, surface_lua, hook_installed, hyprland, devices, dial}`
 //! - `get {path?}` → the value at `path`, or the full config
 //! - `set {path, value}` → `{config, applied}`; saves, regenerates, reloads
 //! - `apply` → `{config, applied}`; reads the file again, adds the hook, reloads
-//! - `monitors` → `[{name, description}]`
-//! - `subscribe` → `{}`; then `config` and `devices` events
+//! - `monitors` → `[{name, description, width, height}]`
+//! - `dial` → `{connected, haptics_available, mode, modes, error}`
+//! - `dial-mode {mode}` → the `dial` result after the change
+//! - `test-haptic` → `{}`; one haptic pulse, or an error if the Dial is away
+//! - `dial-input {rotate} | {button}` → `{}`; a fake Dial event, for tests
+//!   without hardware
+//! - `subscribe {overlay?}` → `{}`; then `config`, `devices`, `dial`, and
+//!   `dial-menu` events. `overlay: true` says that the client shows the Dial
+//!   mode menu. While no such client is connected, press and hold goes to the
+//!   next mode.
+//!
+//! The `dial-menu` event: `{open, selected, mode, modes: [{id, label, icon}],
+//! pointer: {monitor, x, y} | null}`. `pointer` is in logical pixels relative to
+//! the monitor, taken when the menu opened.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

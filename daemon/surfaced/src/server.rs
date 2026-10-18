@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use surface_core::VERSION;
 use surface_core::devices::InputDevice;
 use surface_core::protocol::{API_VERSION, Event, Request, Response};
@@ -12,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 
+use crate::dial::{DialHandle, SimulatedInput};
 use crate::hypr;
 use crate::state::State;
 
@@ -22,6 +24,25 @@ pub struct Shared {
     pub state: Mutex<State>,
     pub events: broadcast::Sender<Event>,
     pub devices: watch::Receiver<Vec<InputDevice>>,
+    pub dial: DialHandle,
+    /// Clients that subscribed with `overlay: true` and can show the Dial menu.
+    pub overlays: Arc<AtomicUsize>,
+}
+
+/// Counts one overlay client while it lives.
+struct OverlayGuard(Arc<AtomicUsize>);
+
+impl OverlayGuard {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count.clone())
+    }
+}
+
+impl Drop for OverlayGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub fn bind(path: &Path) -> Result<UnixListener> {
@@ -67,6 +88,7 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
     let mut lines = BufReader::new(read);
     let mut greeted = false;
     let mut subscription: Option<tokio::task::JoinHandle<()>> = None;
+    let mut overlay: Option<OverlayGuard> = None;
     let mut buf = String::new();
     loop {
         buf.clear();
@@ -112,6 +134,11 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
                 if subscription.is_none() {
                     subscription = Some(spawn_subscription(&shared, out_tx.clone()));
                 }
+                if request.params.get("overlay").and_then(Value::as_bool) == Some(true)
+                    && overlay.is_none()
+                {
+                    overlay = Some(OverlayGuard::new(&shared.overlays));
+                }
                 Response::ok(id, json!({}))
             }
             method => match handle(&shared, method, request.params).await {
@@ -124,6 +151,7 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
     if let Some(task) = subscription {
         task.abort();
     }
+    drop(overlay);
     drop(out_tx);
     let _ = writer.await;
     Ok(())
@@ -131,7 +159,11 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
 
 async fn handle(shared: &Shared, method: &str, params: Value) -> Result<Value> {
     match method {
-        "status" => Ok(shared.state.lock().await.status()),
+        "status" => {
+            let mut status = shared.state.lock().await.status();
+            status["dial"] = json!(shared.dial.status());
+            Ok(status)
+        }
         "get" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
             Ok(shared.state.lock().await.config.get_path(path)?)
@@ -148,6 +180,7 @@ async fn handle(shared: &Shared, method: &str, params: Value) -> Result<Value> {
                 .context("`set` needs `value`")?;
             let mut state = shared.state.lock().await;
             let applied = tokio::task::block_in_place(|| state.set(&path, value))?;
+            shared.dial.configure(&state.config.dial);
             let config = state.config.to_value();
             let _ = shared.events.send(Event {
                 event: "config".into(),
@@ -158,6 +191,7 @@ async fn handle(shared: &Shared, method: &str, params: Value) -> Result<Value> {
         "apply" => {
             let mut state = shared.state.lock().await;
             let applied = tokio::task::block_in_place(|| state.apply())?;
+            shared.dial.configure(&state.config.dial);
             let config = state.config.to_value();
             let _ = shared.events.send(Event {
                 event: "config".into(),
@@ -168,6 +202,39 @@ async fn handle(shared: &Shared, method: &str, params: Value) -> Result<Value> {
         "monitors" => Ok(serde_json::to_value(
             tokio::task::spawn_blocking(hypr::monitors).await??,
         )?),
+        "dial" => Ok(json!(shared.dial.status())),
+        "dial-mode" => {
+            let mode = params
+                .get("mode")
+                .cloned()
+                .context("`dial-mode` needs `mode`")?;
+            let mode = serde_json::from_value(mode).context("unknown Dial mode")?;
+            shared
+                .dial
+                .set_mode(mode)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            Ok(json!(shared.dial.status()))
+        }
+        "dial-input" => {
+            let input = if let Some(steps) = params.get("rotate").and_then(Value::as_i64) {
+                SimulatedInput::Rotate(steps.clamp(-360, 360) as i32)
+            } else if let Some(down) = params.get("button").and_then(Value::as_bool) {
+                SimulatedInput::Button(down)
+            } else {
+                bail!("`dial-input` needs `rotate` (detents) or `button` (true or false)");
+            };
+            shared.dial.simulate(input);
+            Ok(json!({}))
+        }
+        "test-haptic" => {
+            shared
+                .dial
+                .test_haptic()
+                .await
+                .map_err(anyhow::Error::msg)?;
+            Ok(json!({}))
+        }
         other => bail!("unknown method `{other}`"),
     }
 }

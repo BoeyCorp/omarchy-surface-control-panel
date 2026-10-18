@@ -66,3 +66,20 @@ test("action values match the daemon's ActionKind names", () => {
   const values = plain(Model.actionOptions().map((o) => o.value))
   assert.deepEqual(values, ["none", "screenshot", "region-screenshot", "omarchy-menu", "media-play-pause", "command"])
 })
+
+test("menu items start at the top and go clockwise", () => {
+  const round = (p) => ({ x: Math.round(p.x), y: Math.round(p.y) })
+  assert.deepEqual(round(Model.menuPoint(0, 4, 100)), { x: 0, y: -100 })
+  assert.deepEqual(round(Model.menuPoint(1, 4, 100)), { x: 100, y: 0 })
+  assert.deepEqual(round(Model.menuPoint(2, 4, 100)), { x: 0, y: 100 })
+  assert.deepEqual(round(Model.menuPoint(0, 0, 50)), { x: 0, y: -50 })
+})
+
+test("the ring opens at the pointer and stays on the screen", () => {
+  const o = (p) => plain(Model.ringOrigin(p, 300, 1920, 1080, 20))
+  assert.deepEqual(o({ x: 1000, y: 500 }), { x: 850, y: 350 })
+  assert.deepEqual(o({ x: 5, y: 1075 }), { x: 20, y: 760 })
+  assert.deepEqual(o({ x: 1919, y: 0 }), { x: 1600, y: 20 })
+  assert.deepEqual(o(null), { x: 810, y: 390 })
+  assert.deepEqual(plain(Model.ringOrigin({ x: 0, y: 0 }, 300, 200, 200, 20)), { x: -50, y: -50 })
+})

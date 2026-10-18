@@ -1,8 +1,9 @@
 //! surfaced: the background daemon for Surface accessories on Omarchy.
 //!
-//! Phase 1: owns the config, generates `~/.config/hypr/surface.lua`, serves the
-//! socket API, and publishes connected devices. The Dial engine comes later.
+//! It owns the config, generates `~/.config/hypr/surface.lua`, serves the
+//! socket API, publishes connected devices, and runs the Dial engine.
 
+mod dial;
 mod hypr;
 mod server;
 mod state;
@@ -10,6 +11,7 @@ mod watch;
 
 use anyhow::Result;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use surface_core::{VERSION, paths};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Mutex, broadcast};
@@ -41,10 +43,23 @@ async fn run() -> Result<()> {
     let socket_path = paths::socket();
     let listener = server::bind(&socket_path)?;
     let (events, _) = broadcast::channel(32);
+    let overlays = Arc::new(AtomicUsize::new(0));
+    let dial = dial::spawn(&state.config.dial, events.clone(), overlays.clone())?;
+    let devices = watch::spawn();
+    // The Dial engine is not async, so forward device changes to it.
+    let mut device_changes = devices.clone();
+    let dial_devices = dial.clone();
+    tokio::spawn(async move {
+        while device_changes.changed().await.is_ok() {
+            dial_devices.devices_changed();
+        }
+    });
     let shared = Arc::new(server::Shared {
         state: Mutex::new(state),
         events,
-        devices: watch::spawn(),
+        devices,
+        dial,
+        overlays,
     });
     eprintln!("surfaced {VERSION}: listening on {}", socket_path.display());
 
@@ -58,7 +73,10 @@ async fn run() -> Result<()> {
                 // SIGHUP: read the config file again, without the hook step.
                 let mut state = shared.state.lock().await;
                 match state::State::load().and_then(|fresh| { *state = fresh; state.sync() }) {
-                    Ok(_) => eprintln!("surfaced: config reloaded"),
+                    Ok(_) => {
+                        shared.dial.configure(&state.config.dial);
+                        eprintln!("surfaced: config reloaded");
+                    }
                     Err(e) => eprintln!("surfaced: reload: {e:#}"),
                 }
             }

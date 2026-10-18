@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
-use surface_core::config::{ActionKind, Config, parse_cli_value};
+use surface_core::config::{ActionKind, Config, DialMode, parse_cli_value};
 use surface_core::protocol::{API_VERSION, Response};
 use surface_core::{VERSION, devices, hook, paths};
 
@@ -38,6 +38,18 @@ enum Command {
     Apply,
     /// List monitors for `pen.output`.
     Monitors,
+    /// Show the Dial state, or change the Dial mode (for example `scroll`).
+    Dial { mode: Option<String> },
+    /// Send a haptic pulse to the Dial.
+    Haptic,
+    /// Send fake Dial input, for tests without a Dial:
+    /// `rotate N` (detents, negative is counterclockwise), `press`, or `hold`.
+    #[command(hide = true)]
+    Simulate {
+        input: String,
+        #[arg(allow_hyphen_values = true)]
+        steps: Option<i32>,
+    },
     /// Check the installation. Works without the daemon.
     Doctor,
 }
@@ -97,6 +109,7 @@ fn run(cli: &Cli) -> Result<()> {
                     "not reachable"
                 }
             );
+            print_dial(&status["dial"]);
             print_devices(
                 status["devices"]
                     .as_array()
@@ -142,6 +155,71 @@ fn run(cli: &Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Dial { mode } => {
+            let mut client = Client::connect()?;
+            let status = match mode {
+                Some(mode) => client.call("dial-mode", json!({ "mode": mode }))?,
+                None => client.call("dial", json!({}))?,
+            };
+            if cli.json {
+                return print_json(&status);
+            }
+            print_dial(&status);
+            Ok(())
+        }
+        Command::Simulate { input, steps } => {
+            let mut client = Client::connect()?;
+            match (input.as_str(), steps) {
+                ("rotate", Some(steps)) => {
+                    client.call("dial-input", json!({ "rotate": steps }))?;
+                }
+                ("press", None) => {
+                    client.call("dial-input", json!({ "button": true }))?;
+                    client.call("dial-input", json!({ "button": false }))?;
+                }
+                ("hold", None) => {
+                    let hold = client.call("get", json!({ "path": "dial.hold_ms" }))?;
+                    client.call("dial-input", json!({ "button": true }))?;
+                    std::thread::sleep(Duration::from_millis(hold.as_u64().unwrap_or(500) + 200));
+                    client.call("dial-input", json!({ "button": false }))?;
+                }
+                _ => bail!("use `simulate rotate N`, `simulate press`, or `simulate hold`"),
+            }
+            Ok(())
+        }
+        Command::Haptic => {
+            Client::connect()?.call("test-haptic", json!({}))?;
+            if !cli.json {
+                println!("Sent a haptic pulse.");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_dial(dial: &Value) {
+    let modes: Vec<&str> = dial["modes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let state = if dial["connected"] == true {
+        if dial["haptics_available"] == true {
+            "connected"
+        } else {
+            "connected, no haptics"
+        }
+    } else {
+        "not connected"
+    };
+    println!(
+        "dial         {state}, mode {} (modes: {})",
+        dial["mode"].as_str().unwrap_or("?"),
+        modes.join(", ")
+    );
+    if let Some(error) = dial["error"].as_str() {
+        println!("             {error}");
     }
 }
 
@@ -342,15 +420,30 @@ fn doctor() -> Result<()> {
         }
     }
 
+    match std::fs::OpenOptions::new().write(true).open("/dev/uinput") {
+        Ok(_) => report("OK", "/dev/uinput is writable (Dial scroll mode)".into()),
+        Err(e) => report(
+            "WARN",
+            format!("/dev/uinput: {e}; the Dial scroll mode will not work"),
+        ),
+    }
+
     let actions = ActionKind::ALL.map(|a| {
         serde_json::to_value(a)
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default()
     });
+    let modes = DialMode::ALL.map(|m| {
+        serde_json::to_value(m)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default()
+    });
     println!(
-        "\nomarchy-surface {VERSION}. Button actions: {}",
-        actions.join(", ")
+        "\nomarchy-surface {VERSION}. Button actions: {}. Dial modes: {}.",
+        actions.join(", "),
+        modes.join(", ")
     );
     if failed {
         std::process::exit(1);

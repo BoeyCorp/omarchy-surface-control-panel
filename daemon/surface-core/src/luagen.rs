@@ -14,6 +14,9 @@ pub const PEN_CLICK_KEYS: &str = "SUPER + code:198";
 pub const PEN_DOUBLE_CLICK_KEYS: &str = "SUPER + code:197";
 pub const PEN_HOLD_KEYS: &str = "SUPER + code:196";
 
+/// The layer-shell namespace of the Dial menu in `DialOverlay.qml`.
+pub const DIAL_MENU_NAMESPACE: &str = "omarchy-surface-dial";
+
 pub fn generate(config: &Config) -> String {
     let pen = &config.pen;
     let mut out = String::new();
@@ -36,6 +39,11 @@ pub fn generate(config: &Config) -> String {
         lua_vec2(pen.active_area_position)
     );
     out.push_str("    },\n  },\n})\n");
+    // The Dial menu must show at once, as Omarchy's own menus do.
+    let _ = writeln!(
+        out,
+        "\nhl.layer_rule({{ match = {{ namespace = \"^{DIAL_MENU_NAMESPACE}$\" }}, no_anim = true, animation = \"none\" }})"
+    );
 
     let binds = [
         (PEN_CLICK_KEYS, "Surface Pen: click", &pen.top_button.click),
