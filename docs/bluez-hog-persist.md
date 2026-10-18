@@ -74,10 +74,12 @@ UserspaceHID=persist
 ```sh
 pacman -Qo /usr/lib/bluetooth/bluetoothd    # bluez-hog-persist
 grep '^UserspaceHID' /etc/bluetooth/input.conf
-journalctl --user -u surfaced | grep 'first input'
+journalctl --user -u surfaced | grep 'dial: connected'
 ```
 
-After a Dial sleep, the last line shows a value of about 150–330 ms.
+In persist mode, the input device stays while the Dial sleeps. So after a
+Dial sleep and a wake-up, surfaced does not log a new `dial: connected` line.
+Without persist mode, each wake-up adds a line.
 
 ## Updates
 
