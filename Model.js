@@ -317,3 +317,96 @@ function touchExitText(code) {
   if (code === 126 || code === 127) return "Not changed: the password dialog was canceled or the password was wrong."
   return "The helper failed (exit code " + code + "). Run `omarchy-surface touch` in a terminal for details."
 }
+
+// Item spacing in the arc layout, as in the Windows on-screen Dial menu. If
+// the items do not fit, they move closer, down to ARC_MIN_STEP.
+var ARC_STEP = 34
+var ARC_MIN_STEP = 24
+
+// The largest part of a circle (radius `r` around cx, cy) that stays at least
+// `m` inside the screen. Sampled at each degree. Returns {start, length} in
+// degrees, or length 360 if all of the circle is inside.
+function visibleArc(cx, cy, r, w, h, m) {
+  var inside = []
+  var all = true
+  for (var d = 0; d < 360; d++) {
+    var a = d * Math.PI / 180
+    var x = cx + r * Math.cos(a)
+    var y = cy + r * Math.sin(a)
+    var ok = x >= m && x <= w - m && y >= m && y <= h - m
+    inside.push(ok)
+    if (!ok) all = false
+  }
+  if (all) return { start: -90, length: 360 }
+  // Start the scan after a point that is outside, so a run never wraps.
+  var first = inside.indexOf(false)
+  var best = { start: 0, length: -1 }
+  var runStart = -1
+  for (var k = 1; k <= 360; k++) {
+    var deg = (first + k) % 360
+    if (inside[deg]) {
+      if (runStart < 0) runStart = first + k
+    } else if (runStart >= 0) {
+      // The run covers runStart .. first+k-1: its span is the count - 1.
+      var length = first + k - 1 - runStart
+      if (length > best.length) best = { start: runStart, length: length }
+      runStart = -1
+    }
+  }
+  return best
+}
+
+// Where and how to draw the Dial menu. If the full ring fits at the
+// pointer, the items fill the ring. If not (the pointer is near an edge),
+// the disc stays centered on the pointer and the items sit on an arc that
+// faces the center of the screen. If the arc does not fit, the disc moves
+// toward the screen center until it does. Angles are in degrees: 0 is to the
+// right, and they increase clockwise (screen coordinates).
+// `iconRadius` is the radius of the icon circle, and `iconMargin` the space
+// that an icon needs from the screen edge.
+// Returns {cx, cy, arc, start, step, facing}: the disc center, the layout,
+// the angle of item 0, the angle between items, and the direction of the
+// visible side (the middle of the items).
+function menuLayout(pointer, ringSize, screenWidth, screenHeight, margin, count, iconRadius, iconMargin) {
+  var n = Math.max(1, count)
+  var origin = ringOrigin(pointer, ringSize, screenWidth, screenHeight, margin)
+  var cx = origin.x + ringSize / 2
+  var cy = origin.y + ringSize / 2
+  var fits = !pointer || (Math.abs(cx - Number(pointer.x)) < 1 && Math.abs(cy - Number(pointer.y)) < 1)
+  if (fits) return { cx: cx, cy: cy, arc: false, start: -90, step: 360 / n, facing: -90 }
+
+  var r = iconRadius || ringSize / 3
+  var m = iconMargin || 0
+  var px = Math.max(0, Math.min(screenWidth, Number(pointer.x)))
+  var py = Math.max(0, Math.min(screenHeight, Number(pointer.y)))
+  var need = (n - 1) * ARC_MIN_STEP
+  cx = px
+  cy = py
+  var visible = visibleArc(cx, cy, r, screenWidth, screenHeight, m)
+  // Move toward the screen center in small steps until the items fit.
+  var dx = screenWidth / 2 - px
+  var dy = screenHeight / 2 - py
+  var distance = Math.sqrt(dx * dx + dy * dy)
+  var moved = 0
+  while (visible.length < need && moved < distance) {
+    moved = Math.min(distance, moved + 4)
+    cx = px + dx * moved / distance
+    cy = py + dy * moved / distance
+    visible = visibleArc(cx, cy, r, screenWidth, screenHeight, m)
+  }
+  if (visible.length >= 360) return { cx: cx, cy: cy, arc: false, start: -90, step: 360 / n, facing: -90 }
+
+  var step = n > 1 ? Math.min(ARC_STEP, visible.length / (n - 1)) : 0
+  var start = visible.start + (visible.length - (n - 1) * step) / 2
+  return { cx: cx, cy: cy, arc: true, start: start, step: step, facing: start + (n - 1) * step / 2 }
+}
+
+function layoutAngle(layout, index) {
+  return layout.start + index * layout.step
+}
+
+// Center of item `index` relative to the disc center.
+function layoutPoint(layout, index, radius) {
+  var a = layoutAngle(layout, index) * Math.PI / 180
+  return { x: radius * Math.cos(a), y: radius * Math.sin(a) }
+}

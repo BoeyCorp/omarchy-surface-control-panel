@@ -149,3 +149,47 @@ test("touch problems and exit codes", () => {
   assert.equal(Model.touchExitText(0), "")
   assert.match(Model.touchExitText(126), /canceled/)
 })
+
+test("the menu uses the full ring where it fits", () => {
+  const l = plain(Model.menuLayout({ x: 1000, y: 500 }, 300, 1920, 1080, 20, 4))
+  assert.deepEqual(l, { cx: 1000, cy: 500, arc: false, start: -90, step: 90, facing: -90 })
+  assert.equal(Model.menuLayout(null, 300, 1920, 1080, 20, 4).arc, false)
+})
+
+test("near an edge the menu stays at the pointer and faces the screen center", () => {
+  // At the right edge, only the left half of the icon circle is visible
+  // (90°..270°), so 3 items fan around 180°.
+  const right = Model.menuLayout({ x: 1900, y: 540 }, 300, 1920, 1080, 20, 3, 100, 20)
+  assert.equal(right.arc, true)
+  assert.deepEqual([right.cx, right.cy], [1900, 540])
+  assert.equal(right.step, 34)
+  assert.equal(Math.round(right.facing), 180)
+  assert.equal(Math.round(Model.layoutAngle(right, 1)), 180)
+  assert.equal(Math.round(Model.layoutAngle(right, 0)), 146)
+  const p = Model.layoutPoint(right, 1, 100)
+  assert.deepEqual([Math.round(p.x), Math.round(p.y)], [-100, 0])
+  // At the bottom edge, the arc faces up (-90° = 270°).
+  const bottom = Model.menuLayout({ x: 960, y: 1075 }, 300, 1920, 1080, 20, 1, 100, 20)
+  assert.equal(Math.round(((Model.layoutAngle(bottom, 0) % 360) + 360) % 360), 270)
+})
+
+test("all 8 items stay on the screen at every edge and corner", () => {
+  const w = 1920, h = 1080, r = 110, m = 24
+  const spots = [[1910, 540], [10, 540], [960, 5], [960, 1075], [5, 5], [1915, 5], [5, 1075], [1915, 1075], [1700, 100]]
+  for (const [x, y] of spots) {
+    const l = Model.menuLayout({ x, y }, 320, w, h, 12, 8, r, m)
+    for (let i = 0; i < 8; i++) {
+      const p = Model.layoutPoint(l, i, r)
+      const ix = l.cx + p.x, iy = l.cy + p.y
+      assert.ok(ix >= m - 1 && ix <= w - m + 1 && iy >= m - 1 && iy <= h - m + 1, `item ${i} off screen for pointer ${x},${y}: ${ix},${iy}`)
+    }
+    if (l.arc) assert.ok(l.step >= 24 - 1e-9, `step ${l.step} too small at ${x},${y}`)
+  }
+})
+
+test("visible arc of a circle at an edge", () => {
+  assert.deepEqual(plain(Model.visibleArc(500, 500, 100, 1000, 1000, 0)), { start: -90, length: 360 })
+  const a = Model.visibleArc(1000, 500, 100, 1000, 1000, 0)
+  assert.equal(a.start, 90)
+  assert.equal(a.length, 180)
+})
