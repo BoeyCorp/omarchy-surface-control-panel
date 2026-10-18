@@ -32,6 +32,10 @@ pub struct DialStatus {
     pub haptics_available: bool,
     pub mode: DialMode,
     pub modes: Vec<DialMode>,
+    /// The mode from an app rule for the focused window, if one applies.
+    pub app_mode: Option<DialMode>,
+    /// The class of the focused window.
+    pub window_class: String,
     /// Why the Dial cannot be used, for example "permission denied".
     pub error: Option<String>,
 }
@@ -42,6 +46,7 @@ enum Command {
     SetMode(DialMode, oneshot::Sender<Result<(), String>>),
     TestHaptic(oneshot::Sender<Result<(), String>>),
     Simulate(SimulatedInput),
+    Focus(String),
 }
 
 /// A fake Dial event for tests without hardware. Rotation is in detents.
@@ -69,6 +74,10 @@ impl DialHandle {
 
     pub fn configure(&self, config: &Dial) {
         self.send(Command::Config(config.clone()));
+    }
+
+    pub fn focus_changed(&self, class: String) {
+        self.send(Command::Focus(class));
     }
 
     pub fn devices_changed(&self) {
@@ -119,6 +128,8 @@ pub fn spawn(
         haptics_available: false,
         mode: engine.mode(),
         modes: engine.modes().to_vec(),
+        app_mode: None,
+        window_class: String::new(),
         error: None,
     }));
     let (tx, rx) = mpsc::channel();
@@ -135,6 +146,7 @@ pub fn spawn(
         error: None,
         menu_shown: false,
         menu_pointer: None,
+        window_class: String::new(),
     };
     std::thread::Builder::new()
         .name("dial".into())
@@ -171,6 +183,7 @@ struct DialThread {
     menu_shown: bool,
     /// Where the pointer was when the menu opened.
     menu_pointer: Option<crate::hypr::Pointer>,
+    window_class: String,
 }
 
 impl DialThread {
@@ -225,6 +238,8 @@ impl DialThread {
                 let old = std::mem::replace(&mut self.config, config.clone());
                 let outputs = self.engine.configure(&config);
                 self.outputs(outputs);
+                // A mode change from a rule gives no buzz: the hand is not on the Dial.
+                let _ = self.engine.set_app(config.app_mode(&self.window_class));
                 let _ = self.actions.send(actions::Job::Config(config.clone()));
                 if !config.enabled {
                     self.disconnect(None);
@@ -266,6 +281,11 @@ impl DialThread {
                     None => Err("the Dial is not connected".into()),
                 };
                 let _ = reply.send(result);
+            }
+            Command::Focus(class) => {
+                let _ = self.engine.set_app(self.config.app_mode(&class));
+                self.window_class = class;
+                self.publish();
             }
             Command::Simulate(input) => {
                 let now = Instant::now();
@@ -462,6 +482,8 @@ impl DialThread {
                 .is_some_and(|d| d.units_per_detent == 1),
             mode: self.engine.mode(),
             modes: self.engine.modes().to_vec(),
+            app_mode: self.engine.app_mode(),
+            window_class: self.window_class.clone(),
             error: self.error.clone(),
         };
         let mut current = self.status.lock().expect("dial status lock");

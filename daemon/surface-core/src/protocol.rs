@@ -15,7 +15,7 @@
 //! - `set {path, value}` → `{config, applied}`; saves, regenerates, reloads
 //! - `apply` → `{config, applied}`; reads the file again, adds the hook, reloads
 //! - `monitors` → `[{name, description, width, height}]`
-//! - `dial` → `{connected, haptics_available, mode, modes, error}`
+//! - `dial` → `{connected, haptics_available, mode, modes, app_mode, window_class, error}`
 //! - `dial-mode {mode}` → the `dial` result after the change
 //! - `test-haptic` → `{}`; one haptic pulse, or an error if the Dial is away
 //! - `dial-input {rotate} | {button}` → `{}`; a fake Dial event, for tests

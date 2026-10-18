@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,15 +15,21 @@ use surface_core::paths;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn candidate_sockets() -> Vec<PathBuf> {
+    candidates(".socket.sock")
+}
+
+/// `name` in each Hyprland instance directory: the env instance first, then
+/// the newest other instance.
+fn candidates(name: &str) -> Vec<PathBuf> {
     let base = paths::runtime_dir().join("hypr");
     let mut sockets = Vec::new();
     if let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE") {
-        sockets.push(base.join(sig).join(".socket.sock"));
+        sockets.push(base.join(sig).join(name));
     }
     if let Ok(entries) = std::fs::read_dir(&base) {
         let mut others: Vec<_> = entries
             .filter_map(Result::ok)
-            .map(|e| e.path().join(".socket.sock"))
+            .map(|e| e.path().join(name))
             .filter(|p| p.exists() && !sockets.contains(p))
             .collect();
         // Newest instance first.
@@ -101,6 +107,47 @@ pub fn monitors() -> Result<Vec<Monitor>> {
         .collect())
 }
 
+/// The class of the focused window, or "" if no window has focus.
+pub fn active_class() -> Result<String> {
+    let window: serde_json::Value =
+        serde_json::from_str(&request("j/activewindow")?).context("parse active window")?;
+    Ok(window["class"].as_str().unwrap_or_default().to_string())
+}
+
+/// The class in an `activewindow>>CLASS,TITLE` event line.
+fn focus_event_class(line: &str) -> Option<&str> {
+    let data = line.strip_prefix("activewindow>>")?;
+    Some(data.split_once(',').map_or(data, |(class, _)| class))
+}
+
+/// Watch the focused window on the Hyprland event socket, and call
+/// `on_focus` with its class: once at each connection, then on each change.
+/// If Hyprland is not running or restarts, try again every 2 s.
+pub fn spawn_focus_watch(on_focus: impl Fn(String) + Send + 'static) {
+    std::thread::Builder::new()
+        .name("hypr-focus".into())
+        .spawn(move || {
+            loop {
+                for socket in candidates(".socket2.sock") {
+                    if let Ok(stream) = UnixStream::connect(&socket) {
+                        if let Ok(class) = active_class() {
+                            on_focus(class);
+                        }
+                        for line in BufReader::new(stream).lines() {
+                            let Ok(line) = line else { break };
+                            if let Some(class) = focus_event_class(&line) {
+                                on_focus(class.to_string());
+                            }
+                        }
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })
+        .expect("spawn Hyprland focus thread");
+}
+
 /// The pointer, in logical pixels relative to the monitor that holds it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Pointer {
@@ -145,6 +192,17 @@ fn locate(x: f64, y: f64, monitors: &[serde_json::Value]) -> Option<Pointer> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn focus_events_give_the_class() {
+        assert_eq!(
+            focus_event_class("activewindow>>firefox,Mozilla, Firefox"),
+            Some("firefox")
+        );
+        assert_eq!(focus_event_class("activewindow>>,"), Some(""));
+        assert_eq!(focus_event_class("activewindowv2>>0x55"), None);
+        assert_eq!(focus_event_class("workspace>>2"), None);
+    }
 
     #[test]
     fn locate_uses_logical_sizes() {

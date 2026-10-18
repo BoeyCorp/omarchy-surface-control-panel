@@ -83,3 +83,51 @@ test("the ring opens at the pointer and stays on the screen", () => {
   assert.deepEqual(o(null), { x: 810, y: 390 })
   assert.deepEqual(plain(Model.ringOrigin({ x: 0, y: 0 }, 300, 200, 200, 20)), { x: -50, y: -50 })
 })
+
+test("Dial mode ids match the daemon's DialMode names", () => {
+  const ids = plain(Model.dialModeRows([]).map((r) => r.id))
+  assert.deepEqual(ids, ["volume", "brightness", "scroll", "zoom", "workspace", "media", "undo-redo", "custom"])
+})
+
+test("Dial mode rows list the modes in use first", () => {
+  const rows = plain(Model.dialModeRows(["media", "volume"]))
+  assert.deepEqual(rows.slice(0, 3).map((r) => [r.id, r.enabled, r.position]), [
+    ["media", true, 0],
+    ["volume", true, 1],
+    ["brightness", false, -1],
+  ])
+  assert.equal(rows.length, 8)
+})
+
+test("toggle and move Dial modes", () => {
+  assert.deepEqual(plain(Model.toggleDialMode(["volume"], "zoom")), ["volume", "zoom"])
+  assert.deepEqual(plain(Model.toggleDialMode(["volume", "zoom"], "volume")), ["zoom"])
+  assert.equal(Model.toggleDialMode(["volume"], "volume"), null)
+  assert.deepEqual(plain(Model.moveDialMode(["a", "b", "c"], "c", -1)), ["a", "c", "b"])
+  assert.deepEqual(plain(Model.moveDialMode(["a", "b", "c"], "a", 1)), ["b", "a", "c"])
+  assert.equal(Model.moveDialMode(["a", "b"], "a", -1), null)
+  assert.equal(Model.moveDialMode(["a", "b"], "b", 1), null)
+})
+
+test("the custom mode needs a command", () => {
+  assert.equal(Model.customHasCommand({ dial: { custom: { clockwise: "", counterclockwise: " ", press: "" } } }), false)
+  assert.equal(Model.customHasCommand({ dial: { custom: { clockwise: "", counterclockwise: "", press: "x" } } }), true)
+  assert.equal(Model.customHasCommand(null), false)
+})
+
+test("app rules: add, remove, and change the mode", () => {
+  const rules = [{ class: "firefox", mode: "scroll" }]
+  assert.deepEqual(plain(Model.addAppRule(rules, " gimp ", "zoom")), [...rules, { class: "gimp", mode: "zoom" }])
+  assert.equal(Model.addAppRule(rules, "Firefox", "zoom"), null)
+  assert.equal(Model.addAppRule(rules, "  ", "zoom"), null)
+  assert.deepEqual(plain(Model.removeAppRule(rules, 0)), [])
+  assert.equal(Model.removeAppRule(rules, 3), null)
+  assert.deepEqual(plain(Model.setAppRuleMode(rules, 0, "media")), [{ class: "firefox", mode: "media" }])
+  assert.equal(Model.setAppRuleMode(rules, 0, "scroll"), null)
+  assert.equal(rules[0].mode, "scroll")
+})
+
+test("app mode status text", () => {
+  assert.equal(Model.appModeText({ app_mode: "scroll", window_class: "firefox" }), "Scroll, from the rule for firefox")
+  assert.equal(Model.appModeText({ app_mode: null }), "")
+})

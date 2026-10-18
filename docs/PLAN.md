@@ -122,7 +122,7 @@ Action presets for the top button:
 | Modes | Volume, brightness, scroll, zoom, workspace, media, undo/redo, custom | Dropdown + reorder |
 | Press action | `BTN_0` short press | Dropdown per mode |
 | Mode switch | Press and hold → radial overlay, turn, press to confirm | Toggle + hold time slider |
-| Per-app modes | Hyprland `activewindow` events | Table: window class → mode |
+| Per-app modes (optional, off by default) | Hyprland `activewindow` events on `.socket2.sock` | Toggle + table: window class → mode |
 | Sensitivity | Detents per step | PanelSlider |
 | Haptics | hidraw output report | Toggle + strength slider + "Test" |
 | Feedback | `omarchy-osd` for volume and brightness | Always on |
@@ -172,6 +172,17 @@ changes device values (`[Config]`) from `/usr/share/iptsd`.
 ╰─────────────────────────────────────────────╯
 ```
 
+### Dial app modes
+
+- Off by default (`dial.app_modes = false`): the modes are the same in all apps.
+- If on, a window whose class has a rule in `dial.app_rules` starts in the mode
+  of the rule. The class match is not case-sensitive.
+- A window with no rule uses the universal mode: the last mode that the user
+  chose outside a rule window.
+- A choice in the ring while a rule applies changes the mode for that window
+  only, until the focus changes.
+- A mode change from a rule gives no haptic buzz.
+
 ### Dial radial overlay
 
 - Press and hold the Dial (`dial.hold_ms`, default 500 ms) to open a ring of
@@ -188,8 +199,9 @@ changes device values (`[Config]`) from `/usr/share/iptsd`.
   goes to the next mode and shows the OSD.
 - `surface.lua` turns off the Hyprland layer animation for the
   `omarchy-surface-dial` namespace, so the ring shows at once.
-- Development note: the shell caches a service component. After a change to
-  `DialOverlay.qml`, run `omarchy-restart-shell`. A plugin rescan is not
+- Development note: the shell caches the plugin components, and its file
+  watcher does not follow the plugin symlink into this repo. After a change to
+  a QML or JS file, run `omarchy-restart-shell`. A plugin rescan is not
   sufficient.
 
 ### Entry points

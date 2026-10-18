@@ -174,7 +174,21 @@ pub struct Dial {
     /// Wheel clicks per detent.
     pub scroll_lines: u8,
     pub custom: DialCustom,
+    /// Use `app_rules`. If false, the modes are the same in all apps.
+    pub app_modes: bool,
+    /// A mode for each app, by window class. Used only if `app_modes` is true.
+    pub app_rules: Vec<AppRule>,
 }
+
+/// When a window of `class` has focus, the Dial uses `mode`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppRule {
+    /// The Hyprland window class, for example `firefox`. Not case-sensitive.
+    pub class: String,
+    pub mode: DialMode,
+}
+
+pub const MAX_APP_RULES: usize = 64;
 
 impl Default for Dial {
     fn default() -> Self {
@@ -194,6 +208,8 @@ impl Default for Dial {
             brightness_step: 2,
             scroll_lines: 1,
             custom: DialCustom::default(),
+            app_modes: false,
+            app_rules: Vec::new(),
         }
     }
 }
@@ -260,6 +276,20 @@ impl DialMode {
             DialMode::UndoRedo => "\u{f054c}",
             DialMode::Custom => "\u{f0493}",
         }
+    }
+}
+
+impl Dial {
+    /// The mode of the rule for `class`, if app modes are on.
+    pub fn app_mode(&self, class: &str) -> Option<DialMode> {
+        if !self.app_modes {
+            return None;
+        }
+        let class = class.trim();
+        self.app_rules
+            .iter()
+            .find(|r| r.class.trim().eq_ignore_ascii_case(class))
+            .map(|r| r.mode)
     }
 }
 
@@ -348,14 +378,37 @@ impl Config {
         if !(1..=10).contains(&dial.scroll_lines) {
             return Err(invalid("dial.scroll_lines", "must be 1-10"));
         }
+        if dial.app_rules.len() > MAX_APP_RULES {
+            return Err(invalid("dial.app_rules", "has more than 64 rules"));
+        }
+        for (i, rule) in dial.app_rules.iter().enumerate() {
+            let class = rule.class.trim();
+            if class.is_empty() || class.chars().any(char::is_control) {
+                return Err(invalid(
+                    "dial.app_rules",
+                    "each rule needs a window class with no control characters",
+                ));
+            }
+            if dial.app_rules[..i]
+                .iter()
+                .any(|r| r.class.trim().eq_ignore_ascii_case(class))
+            {
+                return Err(invalid(
+                    "dial.app_rules",
+                    &format!("`{class}` has two rules"),
+                ));
+            }
+        }
+        let custom_in_use = dial.modes.contains(&DialMode::Custom)
+            || (dial.app_modes && dial.app_rules.iter().any(|r| r.mode == DialMode::Custom));
         let custom = &dial.custom;
-        if dial.modes.contains(&DialMode::Custom)
+        if custom_in_use
             && [&custom.clockwise, &custom.counterclockwise, &custom.press]
                 .iter()
                 .all(|c| c.trim().is_empty())
         {
             return Err(ConfigError::Invalid(
-                "dial.modes has `custom`, but all `dial.custom` commands are empty".into(),
+                "the custom mode is in use, but all `dial.custom` commands are empty".into(),
             ));
         }
         Ok(())
@@ -596,5 +649,43 @@ mod tests {
             assert!(!mode.icon().is_empty());
             assert!(!mode_name(mode).is_empty());
         }
+    }
+
+    #[test]
+    fn app_rules_are_off_by_default_and_match_without_case() {
+        let config = Config::default();
+        assert!(!config.dial.app_modes);
+        let config = config
+            .with_path(
+                "dial.app_rules",
+                json!([{ "class": "firefox", "mode": "scroll" }]),
+            )
+            .unwrap();
+        assert_eq!(config.dial.app_mode("firefox"), None);
+        let config = config.with_path("dial.app_modes", json!(true)).unwrap();
+        assert_eq!(config.dial.app_mode("Firefox"), Some(DialMode::Scroll));
+        assert_eq!(config.dial.app_mode("kitty"), None);
+    }
+
+    #[test]
+    fn app_rules_are_checked() {
+        let config = Config::default();
+        let rules = |v| config.with_path("dial.app_rules", v);
+        assert!(rules(json!([{ "class": " ", "mode": "zoom" }])).is_err());
+        assert!(rules(json!([{ "class": "a", "mode": "spin" }])).is_err());
+        assert!(
+            rules(
+                json!([{ "class": "Gimp", "mode": "zoom" }, { "class": "gimp", "mode": "scroll" }])
+            )
+            .is_err()
+        );
+        let custom = config
+            .with_path("dial.app_modes", json!(true))
+            .unwrap()
+            .with_path(
+                "dial.app_rules",
+                json!([{ "class": "x", "mode": "custom" }]),
+            );
+        assert!(custom.is_err());
     }
 }

@@ -54,6 +54,8 @@ async fn run() -> Result<()> {
             dial_devices.devices_changed();
         }
     });
+    let dial_focus = dial.clone();
+    hypr::spawn_focus_watch(move |class| dial_focus.focus_changed(class));
     let shared = Arc::new(server::Shared {
         state: Mutex::new(state),
         events,

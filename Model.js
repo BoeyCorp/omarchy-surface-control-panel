@@ -148,3 +148,138 @@ function ringOrigin(pointer, size, screenWidth, screenHeight, margin) {
   if (!pointer) return { x: place(screenWidth / 2, screenWidth), y: place(screenHeight / 2, screenHeight) }
   return { x: place(Number(pointer.x), screenWidth), y: place(Number(pointer.y), screenHeight) }
 }
+
+// The Dial modes, in the same order as DialMode::ALL in the daemon. The
+// labels and icons match DialMode::label and DialMode::icon.
+var DIAL_MODES = [
+  { id: "volume", label: "Volume", icon: "\u{f057e}", hint: "Turn: volume. Press: mute." },
+  { id: "brightness", label: "Brightness", icon: "\u{f00e0}", hint: "Turn: brightness of the focused monitor." },
+  { id: "scroll", label: "Scroll", icon: "\u{f037d}", hint: "Turn: scroll. Clockwise scrolls down." },
+  { id: "zoom", label: "Zoom", icon: "\u{f0349}", hint: "Turn: screen zoom. Press: reset." },
+  { id: "workspace", label: "Workspace", icon: "\u{f056e}", hint: "Turn: next or previous workspace." },
+  { id: "media", label: "Media", icon: "\u{f075a}", hint: "Turn: next or previous track. Press: play / pause." },
+  { id: "undo-redo", label: "Undo / redo", icon: "\u{f054c}", hint: "Clockwise: redo. Counterclockwise: undo." },
+  { id: "custom", label: "Custom", icon: "\u{f0493}", hint: "Your commands (see below)." }
+]
+
+var HOLD_TIMES = [
+  { value: "0", label: "Off" },
+  { value: "300", label: "0.3 s" },
+  { value: "400", label: "0.4 s" },
+  { value: "500", label: "0.5 s" },
+  { value: "700", label: "0.7 s" },
+  { value: "1000", label: "1 s" }
+]
+
+function dialModeInfo(id) {
+  for (var i = 0; i < DIAL_MODES.length; i++)
+    if (DIAL_MODES[i].id === id) return DIAL_MODES[i]
+  return { id: String(id), label: String(id), icon: "", hint: "" }
+}
+
+// One row for each mode: the modes in use first, in their order, then the
+// other modes in the default order.
+function dialModeRows(modes) {
+  var list = modes || []
+  var rows = []
+  for (var i = 0; i < list.length; i++) {
+    var info = dialModeInfo(list[i])
+    rows.push({ id: info.id, label: info.label, icon: info.icon, hint: info.hint, enabled: true, position: i, count: list.length })
+  }
+  for (var j = 0; j < DIAL_MODES.length; j++) {
+    if (list.indexOf(DIAL_MODES[j].id) !== -1) continue
+    var m = DIAL_MODES[j]
+    rows.push({ id: m.id, label: m.label, icon: m.icon, hint: m.hint, enabled: false, position: -1, count: list.length })
+  }
+  return rows
+}
+
+// Turn a mode on (append it) or off. The last mode cannot go off: the
+// daemon needs at least one. Returns null if nothing changes.
+function toggleDialMode(modes, id) {
+  var list = (modes || []).slice()
+  var index = list.indexOf(id)
+  if (index === -1) {
+    list.push(id)
+    return list
+  }
+  if (list.length <= 1) return null
+  list.splice(index, 1)
+  return list
+}
+
+// Move a mode one place up (-1) or down (+1). Returns null at an end.
+function moveDialMode(modes, id, delta) {
+  var list = (modes || []).slice()
+  var index = list.indexOf(id)
+  var target = index + delta
+  if (index === -1 || target < 0 || target >= list.length) return null
+  list.splice(index, 1)
+  list.splice(target, 0, id)
+  return list
+}
+
+function dialModeOptions(modes) {
+  return (modes || []).map(function(id) { return { value: id, label: dialModeInfo(id).label } })
+}
+
+// The custom mode needs at least one command before it can go on.
+function customHasCommand(config) {
+  var custom = config && config.dial && config.dial.custom ? config.dial.custom : null
+  if (!custom) return false
+  return [custom.clockwise, custom.counterclockwise, custom.press].some(function(c) {
+    return String(c || "").trim() !== ""
+  })
+}
+
+function dialStateText(dial) {
+  if (!dial) return "Unknown"
+  if (dial.error) return String(dial.error)
+  if (!dial.connected) return "Asleep. Turn the Dial to wake it."
+  return dial.haptics_available ? "Connected" : "Connected, no haptics (check the udev rule)"
+}
+
+// Hold time options. A value from a hand edit stays in the list.
+function holdOptions(current) {
+  var options = HOLD_TIMES.slice()
+  var value = String(current)
+  if (!options.some(function(o) { return o.value === value }))
+    options.push({ value: value, label: value + " ms" })
+  return options
+}
+
+function allDialModeOptions() {
+  return DIAL_MODES.map(function(m) { return { value: m.id, label: m.label } })
+}
+
+function hasAppRule(rules, cls) {
+  var key = String(cls || "").trim().toLowerCase()
+  return (rules || []).some(function(r) { return String(r.class).trim().toLowerCase() === key })
+}
+
+// Add a rule. Returns null if the class is empty or already has a rule.
+function addAppRule(rules, cls, mode) {
+  var name = String(cls || "").trim()
+  if (name === "" || hasAppRule(rules, name)) return null
+  return (rules || []).concat([{ class: name, mode: mode }])
+}
+
+function removeAppRule(rules, index) {
+  var list = (rules || []).slice()
+  if (index < 0 || index >= list.length) return null
+  list.splice(index, 1)
+  return list
+}
+
+function setAppRuleMode(rules, index, mode) {
+  var list = (rules || []).map(function(r) { return { class: r.class, mode: r.mode } })
+  if (index < 0 || index >= list.length || list[index].mode === mode) return null
+  list[index].mode = mode
+  return list
+}
+
+// The status line for app modes, for example "Scroll, from the rule for firefox".
+function appModeText(dial) {
+  if (!dial || !dial.app_mode) return ""
+  return dialModeInfo(dial.app_mode).label + ", from the rule for " + dial.window_class
+}

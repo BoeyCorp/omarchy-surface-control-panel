@@ -46,7 +46,11 @@ struct Menu {
 
 pub struct Engine {
     modes: Vec<DialMode>,
-    mode: DialMode,
+    /// The mode that the user chose, for all apps.
+    universal: DialMode,
+    /// The mode of the app rule for the focused window. A choice in the menu
+    /// changes this, not `universal`, until the focus changes.
+    app: Option<DialMode>,
     hold: Option<Duration>,
     use_menu: bool,
     detents_per_item: i32,
@@ -59,7 +63,8 @@ impl Engine {
     pub fn new(config: &Dial) -> Self {
         let mut engine = Self {
             modes: Vec::new(),
-            mode: config.modes[0],
+            universal: config.modes[0],
+            app: None,
             hold: None,
             use_menu: true,
             detents_per_item: 1,
@@ -79,14 +84,41 @@ impl Engine {
         self.use_menu = config.menu;
         self.detents_per_item =
             (i32::from(config.detents) * i32::from(MENU_DEGREES_PER_ITEM) / 360).max(1);
-        if !self.modes.contains(&self.mode) {
-            self.mode = self.modes[0];
+        if !self.modes.contains(&self.universal) {
+            self.universal = self.modes[0];
         }
         self.close_menu()
     }
 
+    /// The mode in use now.
     pub fn mode(&self) -> DialMode {
-        self.mode
+        self.app.unwrap_or(self.universal)
+    }
+
+    pub fn app_mode(&self) -> Option<DialMode> {
+        self.app
+    }
+
+    /// The focused window changed. `app` is the mode of its rule, if any.
+    /// The mode can be one that is not in `modes`.
+    pub fn set_app(&mut self, app: Option<DialMode>) -> Vec<Output> {
+        let before = self.mode();
+        self.app = app;
+        let mode = self.mode();
+        if mode == before {
+            return Vec::new();
+        }
+        vec![Output::ModeChanged {
+            mode,
+            announce: false,
+        }]
+    }
+
+    fn choose(&mut self, mode: DialMode) {
+        match self.app {
+            Some(_) => self.app = Some(mode),
+            None => self.universal = mode,
+        }
     }
 
     pub fn modes(&self) -> &[DialMode] {
@@ -102,8 +134,8 @@ impl Engine {
             return Err(format!("`{}` is not in dial.modes", mode.label()));
         }
         let mut outputs = self.close_menu();
-        if mode != self.mode {
-            self.mode = mode;
+        if mode != self.mode() {
+            self.choose(mode);
             outputs.push(Output::ModeChanged {
                 mode,
                 announce: true,
@@ -120,7 +152,7 @@ impl Engine {
         }
         let Some(menu) = self.menu.as_mut() else {
             return vec![Output::Rotate {
-                mode: self.mode,
+                mode: self.mode(),
                 steps,
             }];
         };
@@ -155,12 +187,12 @@ impl Engine {
             return Vec::new();
         }
         let Some(menu) = self.menu.take() else {
-            return vec![Output::Press { mode: self.mode }];
+            return vec![Output::Press { mode: self.mode() }];
         };
         let mut outputs = vec![Output::MenuClosed];
         let chosen = self.modes[menu.selected];
-        if chosen != self.mode {
-            self.mode = chosen;
+        if chosen != self.mode() {
+            self.choose(chosen);
             outputs.push(Output::ModeChanged {
                 mode: chosen,
                 announce: false,
@@ -206,7 +238,7 @@ impl Engine {
                 return vec![Output::Menu { selected: index }];
             }
             let next = self.modes[(index + 1) % self.modes.len()];
-            self.mode = next;
+            self.choose(next);
             return vec![Output::ModeChanged {
                 mode: next,
                 announce: true,
@@ -230,7 +262,10 @@ impl Engine {
     }
 
     fn index(&self) -> usize {
-        self.modes.iter().position(|m| *m == self.mode).unwrap_or(0)
+        self.modes
+            .iter()
+            .position(|m| *m == self.mode())
+            .unwrap_or(0)
     }
 
     fn close_menu(&mut self) -> Vec<Output> {
@@ -454,5 +489,49 @@ mod tests {
         e.button(true, t + MS(800));
         assert_eq!(e.reset(), vec![Output::MenuClosed]);
         assert!(e.button(false, t + MS(810)).is_empty());
+    }
+
+    #[test]
+    fn app_mode_overrides_and_returns_to_the_universal_mode() {
+        let (mut e, _) = engine();
+        assert_eq!(
+            e.set_app(Some(DialMode::Zoom)),
+            vec![Output::ModeChanged {
+                mode: DialMode::Zoom,
+                announce: false
+            }]
+        );
+        assert!(matches!(
+            e.rotate(1, Instant::now()).as_slice(),
+            [Output::Rotate {
+                mode: DialMode::Zoom,
+                ..
+            }]
+        ));
+        assert!(e.set_app(Some(DialMode::Zoom)).is_empty());
+        assert_eq!(
+            e.set_app(None),
+            vec![Output::ModeChanged {
+                mode: DialMode::Volume,
+                announce: false
+            }]
+        );
+        // A rule with the universal mode changes nothing.
+        assert!(e.set_app(Some(DialMode::Volume)).is_empty());
+    }
+
+    #[test]
+    fn a_choice_under_an_app_rule_does_not_change_the_universal_mode() {
+        let (mut e, t) = engine();
+        e.set_app(Some(DialMode::Scroll));
+        // The menu opens on the app mode.
+        assert_eq!(open_menu(&mut e, t), vec![Output::Menu { selected: 1 }]);
+        e.rotate(2, t + MS(800));
+        e.button(true, t + MS(1000));
+        e.button(false, t + MS(1100));
+        assert_eq!(e.mode(), DialMode::Media);
+        assert_eq!(e.app_mode(), Some(DialMode::Media));
+        e.set_app(None);
+        assert_eq!(e.mode(), DialMode::Volume);
     }
 }
