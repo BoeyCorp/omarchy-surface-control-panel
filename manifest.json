@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "boeycorp.surface",
+  "name": "Surface",
+  "version": "0.1.0",
+  "author": "BoeyCorp & contributors",
+  "license": "MIT",
+  "description": "Control and configure Microsoft Surface accessories: the Surface Pen and the Surface Dial. Needs the surfaced daemon (AUR: omarchy-surface).",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Surface",
+    "description": "Surface Pen and Surface Dial status and settings.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "lowBattery": 20
+    },
+    "schema": [
+      {
+        "key": "lowBattery",
+        "type": "integer",
+        "label": "Low battery warning (%)",
+        "min": 5,
+        "max": 50,
+        "step": 5,
+        "defaultValue": 20
+      }
+    ]
+  }
+}
