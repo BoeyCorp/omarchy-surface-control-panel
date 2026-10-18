@@ -1,6 +1,6 @@
 //! omarchy-surface: the command-line client for surfaced.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -35,7 +35,8 @@ enum Command {
     /// Change one setting and apply it. VALUE is JSON, or plain text.
     #[command(after_help = AFTER_SET)]
     Set { path: String, value: String },
-    /// Read the config file again, add the Hyprland hook if missing, and reload Hyprland.
+    /// Enable surfaced if it does not run, read the config file again, add the
+    /// Hyprland hook if missing, and reload Hyprland.
     Apply,
     /// List monitors for `pen.output` and `touch.output`.
     Monitors,
@@ -61,6 +62,9 @@ enum Command {
     Doctor,
 }
 
+const SERVICE: &str = "surfaced.service";
+const POLKIT_POLICY: &str = "/usr/share/polkit-1/actions/com.boeycorp.omarchy-surface.policy";
+
 const AFTER_SET: &str = "Examples:
   omarchy-surface set pen.output eDP-1
   omarchy-surface set touch.output eDP-1
@@ -73,6 +77,12 @@ const AFTER_SET: &str = "Examples:
 Actions: none, screenshot, region-screenshot, omarchy-menu, media-play-pause, command";
 
 fn main() {
+    // Exit quietly when the reader closes the pipe (`omarchy-surface status | head`),
+    // as other command-line tools do. Rust ignores SIGPIPE by default.
+    // SAFETY: no other threads exist yet, and SIG_DFL is a valid handler.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     if let Err(e) = run(&cli) {
         eprintln!("omarchy-surface: {e:#}");
@@ -144,7 +154,12 @@ fn run(cli: &Cli) -> Result<()> {
             report_applied(cli, &answer)
         }
         Command::Apply => {
-            let answer = Client::connect()?.call("apply", json!({}))?;
+            // A fresh install has no running daemon yet: enable the service.
+            let mut client = match Client::connect() {
+                Ok(client) => client,
+                Err(_) => start_daemon()?,
+            };
+            let answer = client.call("apply", json!({}))?;
             report_applied(cli, &answer)
         }
         Command::Monitors => {
@@ -330,6 +345,31 @@ fn print_devices(list: &[Value]) {
     }
 }
 
+/// Enable and start `surfaced.service`, then connect to the daemon.
+fn start_daemon() -> Result<Client> {
+    let status = std::process::Command::new("systemctl")
+        .args(["--user", "enable", "--now", SERVICE])
+        .status()
+        .context("cannot run systemctl")?;
+    if !status.success() {
+        bail!(
+            "`systemctl --user enable --now {SERVICE}` failed. Is the omarchy-surface package installed?"
+        );
+    }
+    println!("Enabled and started {SERVICE}");
+    let mut last = None;
+    for _ in 0..20 {
+        match Client::connect() {
+            Ok(client) => return Ok(client),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err(last.unwrap_or_else(|| anyhow!("no answer"))).context(format!(
+        "surfaced did not start; see `journalctl --user -u {SERVICE}`"
+    ))
+}
+
 fn print_json(value: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
@@ -454,6 +494,41 @@ fn doctor() -> Result<()> {
         None => report(
             "FAIL",
             "udev rule 70-surface-dial.rules is not installed; the Dial will not work".into(),
+        ),
+    }
+
+    let enabled = std::process::Command::new("systemctl")
+        .args(["--user", "is-enabled", "--quiet", SERVICE])
+        .status()
+        .is_ok_and(|s| s.success());
+    if enabled {
+        report("OK", format!("{SERVICE} is enabled"));
+    } else {
+        report(
+            "WARN",
+            format!("{SERVICE} is not enabled; run `omarchy-surface apply`"),
+        );
+    }
+
+    match (touch::iptsd_installed(), touch::helper_installed()) {
+        (false, _) => report(
+            "WARN",
+            "iptsd is not installed; the touchscreen settings are not available".into(),
+        ),
+        (true, false) => report(
+            "WARN",
+            format!(
+                "{} is missing; reinstall omarchy-surface",
+                touch::HELPER_PATH
+            ),
+        ),
+        (true, true) if !Path::new(POLKIT_POLICY).exists() => report(
+            "WARN",
+            format!("{POLKIT_POLICY} is missing; reinstall omarchy-surface"),
+        ),
+        (true, true) => report(
+            "OK",
+            "iptsd and the touchscreen helper are installed".into(),
         ),
     }
 

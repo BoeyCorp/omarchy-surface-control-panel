@@ -6,9 +6,11 @@ use std::time::Duration;
 use surface_core::devices::{self, InputDevice};
 use tokio::sync::watch;
 
-/// udev makes the event node before all sysfs attributes are readable, so wait
-/// a moment after the last udev event before the scan.
-const SETTLE: Duration = Duration::from_millis(250);
+/// One device makes a burst of udev events. Wait this long after the last one
+/// before the scan. The monitor gets the events after the udev rules ran, so
+/// the nodes and their permissions are ready. Keep it short: a sleeping Dial
+/// wakes on the first turn, and the scan delays its first action.
+const SETTLE: Duration = Duration::from_millis(30);
 
 pub fn spawn() -> watch::Receiver<Vec<InputDevice>> {
     let (tx, rx) = watch::channel(devices::scan());

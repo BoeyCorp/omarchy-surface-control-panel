@@ -1,0 +1,40 @@
+From b86d299cbe50bcd8776a2d748012bde417a0e832 Mon Sep 17 00:00:00 2001
+From: Matias Aranda-Hofer <matias@boeycorp.com>
+Date: Sun, 18 Oct 2026 14:24:29 +0800
+Subject: [PATCH 1/2] shared/uhid: Allow persist mode for all device types
+
+UserspaceHID=persist keeps the UHID device of keyboards when they
+disconnect, so a reconnection does not lose input. Other device types
+lose input the same way: the kernel device is created again, and all
+input until the driver finished its setup is dropped.
+
+Since persist mode is opt-in, keep the device of all types when it is
+enabled.
+---
+ src/shared/uhid.c | 9 +++------
+ 1 file changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/src/shared/uhid.c b/src/shared/uhid.c
+index 919618a71..444b91638 100644
+--- a/src/shared/uhid.c
++++ b/src/shared/uhid.c
+@@ -555,13 +555,10 @@ int bt_uhid_destroy(struct bt_uhid *uhid, bool force)
+ 	queue_destroy(uhid->input, free);
+ 	uhid->input = NULL;
+ 
+-	/* Force destroy for non-keyboard devices - keyboards are not destroyed
+-	 * on disconnect since they can glitch on reconnection losing
+-	 * keypresses.
++	/* Without force, keep the device for all types, not only keyboards:
++	 * any input device (for example a mouse or a dial) loses input while
++	 * the kernel device is created again on reconnection.
+ 	 */
+-	if (!force && uhid->type != BT_UHID_KEYBOARD)
+-		force = true;
+-
+ 	if (!uhid->created || !force)
+ 		return 0;
+ 
+-- 
+2.56.0
+

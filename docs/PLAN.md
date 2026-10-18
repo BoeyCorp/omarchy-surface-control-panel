@@ -231,25 +231,27 @@ subdirectory.
 
 ```
 omarchy-surface/
-├── manifest.json            # id "boeycorp.surface"; kinds: service, bar-widget, panel, overlay
-├── Service.qml              # socket client, state model, IpcHandler
-├── BarWidget.qml
-├── Panel.qml
-├── DialOverlay.qml
-├── tabs/                    # PenTab.qml, DialTab.qml, TouchTab.qml, DevicesTab.qml
+├── manifest.json            # id "boeycorp.surface"; kinds: bar-widget, service
+├── Panel.qml                # bar widget and panel (Pen, Dial, Touch tabs)
+├── DialOverlay.qml          # service: the Dial mode menu
+├── DaemonClient.qml         # socket client
 ├── Model.js                 # pure functions, unit tests in test/
 ├── test/
-├── icon.svg, preview.png, README.md, LICENSE (MIT)
+├── assets/                  # icon.svg, screenshots/
+├── README.md, LICENSE (MIT)
+├── .github/workflows/ci.yml
 ├── daemon/                  # Rust workspace
 │   ├── surfaced/            # daemon binary
 │   ├── omarchy-surface/     # CLI binary
 │   ├── surface-iptsd-helper/  # root helper, writes one file only
-│   └── proto/               # shared socket types
+│   └── surface-core/        # config, protocol, Lua generator, devices
 ├── packaging/
 │   ├── PKGBUILD             # AUR package "omarchy-surface"
+│   ├── omarchy-surface.install  # post-install steps for the user
 │   ├── surfaced.service     # systemd --user unit
-│   ├── 70-surface-dial.rules  # udev: uaccess on Dial evdev + hidraw
-│   └── org.omarchy.surface.policy  # polkit rule for the helper
+│   ├── 70-surface-dial.rules  # udev: uaccess on Dial evdev + hidraw, uinput
+│   └── com.boeycorp.omarchy-surface.policy  # polkit action for the helper
+├── spike/                   # hardware test scripts (not installed)
 └── docs/
 ```
 
@@ -264,8 +266,12 @@ omarchy-surface/
      line is not there (with a backup).
 
 If the plugin starts and the daemon is missing, the panel shows one
-"Install daemon" button. The button runs step 1 in a terminal. The plugin
-itself never runs sudo.
+"Install" button. The button runs step 1 in a terminal. If the daemon is
+installed but stopped, the button starts the service. The plugin itself never
+runs sudo.
+
+`omarchy-surface apply` starts the service with `systemctl --user enable
+--now` when it cannot connect to the daemon.
 
 ## 8. Phases
 
@@ -281,13 +287,22 @@ itself never runs sudo.
 
 ## 9. Quality and release
 
-- CI (GitHub Actions): `cargo fmt --check`, `cargo clippy`, `cargo test`,
-  `qmllint` on all QML files, `namcap` on the PKGBUILD, unit tests for
-  `Model.js`.
+- CI (GitHub Actions, `.github/workflows/ci.yml`):
+  - daemon: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
+    (Arch container);
+  - plugin: unit tests for `Model.js`, and a check that the `manifest.json`
+    version is the same as the daemon version;
+  - package: `makepkg` from the commit, then `namcap` on the PKGBUILD and the
+    package.
+- `qmllint` is not in CI: the plugin imports omarchy-shell modules
+  (`qs.Commons`, `qs.Ui`) that exist only on an Omarchy system.
 - Version rule: the plugin `manifest.json` version and the daemon version
-  share a major number. The socket handshake enforces the API version.
-- Test without hardware: `surfaced --fake-dial` and `--fake-pen` send
-  synthetic events, so CI and contributors without a Dial can test the UI.
+  are the same. The socket handshake enforces the API version.
+- Test without hardware: `omarchy-surface simulate rotate N | press | hold`
+  sends fake Dial input to `surfaced`.
+- Release: tag `vX.Y.Z` on GitHub. The PKGBUILD downloads the tag archive.
+  Update `pkgver` and `sha256sums`, make `.SRCINFO` with `makepkg
+  --printsrcinfo`, and push both files to the AUR repository.
 
 ## 10. Risks
 

@@ -198,3 +198,9 @@ test("visible arc of a circle at an edge", () => {
   assert.equal(a.start, 90)
   assert.equal(a.length, 180)
 })
+
+test("daemon problem names the fix", () => {
+  assert.match(Model.daemonProblem(false), /AUR package omarchy-surface/)
+  assert.deepEqual(plain(Model.daemonFixCommand(true)), ["systemctl", "--user", "enable", "--now", "surfaced.service"])
+  assert.equal(Model.daemonFixCommand(false).at(-1), "omarchy-surface")
+})

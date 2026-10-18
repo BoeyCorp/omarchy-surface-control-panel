@@ -166,6 +166,9 @@ struct OpenDial {
     /// or more if it could not.
     units_per_detent: i32,
     remainder: i32,
+    /// When surfaced opened the Dial. Cleared after the first input, which
+    /// logs the delay (the Dial wakes from sleep on the first turn).
+    opened_at: Option<Instant>,
 }
 
 struct DialThread {
@@ -261,6 +264,8 @@ impl DialThread {
                 }
                 if self.device.is_none() {
                     self.connect();
+                } else {
+                    self.open_late_haptics();
                 }
                 self.publish();
             }
@@ -328,16 +333,42 @@ impl DialThread {
             }
             None => None,
         };
-        eprintln!("surfaced: dial: connected on {}", nodes.event);
+        let opened_at = Instant::now();
         self.error = None;
         self.device = Some(OpenDial {
-            path: nodes.event,
+            path: nodes.event.clone(),
             events,
             haptics,
             units_per_detent: 1,
             remainder: 0,
+            opened_at: Some(opened_at),
         });
         self.configure_device();
+        eprintln!(
+            "surfaced: dial: connected on {} (setup {} ms)",
+            nodes.event,
+            opened_at.elapsed().as_millis()
+        );
+    }
+
+    /// The hidraw node can appear just after the event node. If the Dial was
+    /// opened without it, open it now.
+    fn open_late_haptics(&mut self) {
+        if self.device.as_ref().is_none_or(|d| d.haptics.is_some()) {
+            return;
+        }
+        let Some(hidraw) = devices::dial_nodes().and_then(|n| n.hidraw) else {
+            return;
+        };
+        match Haptics::open(&hidraw) {
+            Ok(haptics) => {
+                if let Some(device) = self.device.as_mut() {
+                    device.haptics = Some(haptics);
+                }
+                self.configure_device();
+            }
+            Err(e) => eprintln!("surfaced: dial: {}", access_error(&hidraw, &e)),
+        }
     }
 
     /// Set detents per turn and the detent click. If the report fails, divide
@@ -386,6 +417,14 @@ impl DialThread {
             }
         };
         let now = Instant::now();
+        if !events.is_empty()
+            && let Some(opened_at) = device.opened_at.take()
+        {
+            eprintln!(
+                "surfaced: dial: first input {} ms after connect",
+                now.duration_since(opened_at).as_millis()
+            );
+        }
         let mut outputs = Vec::new();
         for event in events {
             match (event.kind, event.code) {

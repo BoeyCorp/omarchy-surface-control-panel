@@ -1,0 +1,54 @@
+# Maintainer: Matias Aranda-Hofer <matias@boeycorp.com>
+#
+# The daemon, the CLI, and the iptsd helper of omarchy-surface. The panel is an
+# omarchy-shell plugin: add it with `omarchy plugin add`.
+
+pkgname=omarchy-surface
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Surface Pen, Surface Dial, and touchscreen settings for Omarchy (daemon and CLI)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/BoeyCorp/omarchy-surface"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'hyprland' 'polkit' 'systemd-libs')
+makedepends=('cargo')
+optdepends=(
+  'iptsd: touchscreen settings on Surface computers (linux-surface repository)'
+  'bluez: pair the Surface Pen and the Surface Dial'
+)
+options=('!debug')
+install=omarchy-surface.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver/daemon"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver/daemon"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver/daemon"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 daemon/target/release/surfaced -t "$pkgdir/usr/bin"
+  install -Dm755 daemon/target/release/omarchy-surface -t "$pkgdir/usr/bin"
+  install -Dm755 daemon/target/release/surface-iptsd-helper -t "$pkgdir/usr/lib/omarchy-surface"
+  install -Dm644 packaging/surfaced.service -t "$pkgdir/usr/lib/systemd/user"
+  install -Dm644 packaging/70-surface-dial.rules -t "$pkgdir/usr/lib/udev/rules.d"
+  install -Dm644 packaging/com.boeycorp.omarchy-surface.policy -t "$pkgdir/usr/share/polkit-1/actions"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

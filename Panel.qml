@@ -35,6 +35,9 @@ Panel {
   readonly property var tabOptions: [{ value: "pen", label: "Pen" }, { value: "dial", label: "Dial" }, { value: "touch", label: "Touch" }]
   readonly property var tabIds: ["pen", "dial", "touch"]
 
+  // False if the surfaced binary is missing (the AUR package is not installed).
+  property bool daemonInstalled: true
+
   // The `touch` answer from surfaced. Changes go through pkexec and the helper.
   property var touch: null
   property bool touchBusy: false
@@ -203,6 +206,7 @@ Panel {
     customNeedsCommand = false
     touchError = ""
     daemon.refresh()
+    if (!daemon.connected) installCheck.running = true
     if (tab === "touch") refreshTouch()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -210,6 +214,20 @@ Panel {
   DaemonClient {
     id: daemon
     onReadyChanged: if (ready && root.tab === "touch") root.refreshTouch()
+  }
+
+  Process {
+    id: installCheck
+    command: ["sh", "-c", "command -v surfaced"]
+    onExited: function(exitCode) { root.daemonInstalled = exitCode === 0 }
+  }
+
+  // Install the package in a terminal (it asks for a password), or start the
+  // installed service. The plugin itself never runs sudo.
+  function fixDaemon() {
+    var command = Model.daemonFixCommand(daemonInstalled)
+    if (!daemonInstalled && bar) bar.run(command.join(" "))
+    else Quickshell.execDetached(command)
   }
 
   Process {
@@ -310,10 +328,23 @@ Panel {
           }
 
           // Daemon problems first: nothing below works without surfaced.
-          Message {
+          RowLayout {
             visible: !daemon.connected
-            text: "surfaced is not running. Start it with: systemctl --user start surfaced"
-            color: root.urgent
+            width: parent.width
+            spacing: Style.space(8)
+            Message {
+              Layout.fillWidth: true
+              text: Model.daemonProblem(root.daemonInstalled)
+              color: root.urgent
+            }
+            PanelActionButton {
+              iconText: root.daemonInstalled ? "󰐊" : "󰇚"
+              tooltipText: root.daemonInstalled ? "Start surfaced" : "Install omarchy-surface"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              onClicked: root.fixDaemon()
+            }
           }
           Message {
             visible: daemon.apiError !== ""

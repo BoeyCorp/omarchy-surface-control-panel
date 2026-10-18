@@ -412,3 +412,16 @@ function layoutPoint(layout, index, radius) {
   var a = layoutAngle(layout, index) * Math.PI / 180
   return { x: radius * Math.cos(a), y: radius * Math.sin(a) }
 }
+
+// The daemon is missing or stopped. `installed`: the surfaced binary exists.
+function daemonProblem(installed) {
+  return installed
+    ? "surfaced is not running. Start it here, or run: systemctl --user enable --now surfaced"
+    : "The surfaced daemon is not installed. Install the AUR package omarchy-surface."
+}
+
+function daemonFixCommand(installed) {
+  return installed
+    ? ["systemctl", "--user", "enable", "--now", "surfaced.service"]
+    : ["omarchy-launch-floating-terminal-with-presentation", "omarchy-pkg-aur-add", "omarchy-surface"]
+}
