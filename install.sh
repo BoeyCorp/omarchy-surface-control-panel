@@ -19,6 +19,10 @@ if [ -d "$HYPR_DIR" ]; then
     printf '\n-- Surface Touch Control Panel (boeycorp.surface-panel)\nrequire("default.hypr.require_optional").module("hypr.surface-panel")\n' >> "$HYPR_MAIN"
     echo "[ok] Added require_optional('hypr.surface-panel') to $HYPR_MAIN"
   fi
+  if command -v hyprctl >/dev/null 2>&1; then
+    hyprctl reload >/dev/null 2>&1 || true
+    echo "[ok] Reloaded Hyprland configuration"
+  fi
 fi
 
 chmod +x "$REPO_DIR/scripts/m365_calendar.py"

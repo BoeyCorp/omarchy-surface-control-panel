@@ -1,5 +1,7 @@
 -- Omarchy Surface Control Panel (boeycorp.surface-panel)
--- Pins the full-screen Surface Control Panel window to Workspace 10 on eDP-1 by default.
+-- Pins the Surface Control Panel window to Workspace 10 on eDP-1 as a regular managed app window.
+-- The panel is drawn fully opaque, like the shell's own panels, instead of
+-- using Omarchy's default 0.985 / 0.96 window opacity.
 -- Loaded via: require("default.hypr.require_optional").module("hypr.surface-panel")
 
 o.window({
@@ -8,7 +10,6 @@ o.window({
 }, {
   monitor = "eDP-1",
   workspace = "10 silent",
-  fullscreen = true,
-  decorate = false,
-  rounding = 0
+  tag = "-default-opacity",
+  opacity = "1.0 override 1.0 override"
 })

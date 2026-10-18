@@ -144,7 +144,7 @@ Item {
               Layout.fillWidth: true
               horizontalAlignment: Text.AlignHCenter
               text: modelData
-              color: Color.muted
+              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               font.bold: true
@@ -185,7 +185,7 @@ Item {
                   text: String(modelData.day)
                   color: modelData.isSelected
                     ? Color.background
-                    : (modelData.inMonth ? Color.foreground : Color.muted)
+                    : (modelData.inMonth ? Color.foreground : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.5))
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   font.bold: modelData.isToday || modelData.isSelected
@@ -248,7 +248,7 @@ Item {
             readonly property color stateColor: {
               if (stateVal.indexOf("live") !== -1) return "#9ece6a"
               if (stateVal.indexOf("cached") !== -1) return "#e0af68"
-              return Color.muted || "#7aa2f7"
+              return Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
             }
             readonly property string displayText: {
               if (stateVal.indexOf("live") !== -1) return "M365 Connected \u2022 Live"
@@ -268,7 +268,7 @@ Item {
               text: syncBadge.displayText
               color: syncBadge.stateColor
               font.family: Style.font.family
-              font.pixelSize: Math.max(9, Style.font.caption - 1)
+              font.pixelSize: Style.font.caption
               font.bold: true
             }
           }
@@ -378,16 +378,16 @@ Item {
                     text: String((modelData && modelData.dateKey) || "") + " \u2022 " + String((modelData && modelData.startText) || "")
                     color: Color.accent
                     font.family: Style.font.family
-                    font.pixelSize: Math.max(9, Style.font.caption - 1)
+                    font.pixelSize: Style.font.caption
                     font.bold: true
                   }
                 }
 
                 Text {
                   text: "Tap to jump"
-                  color: Color.muted
+                  color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
                   font.family: Style.font.family
-                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.pixelSize: Style.font.caption
                 }
 
                 Item { Layout.fillWidth: true }
@@ -415,6 +415,9 @@ Item {
                 id: itemCard
                 anchors.fill: parent
                 eventData: modelData
+                onOpenClicked: function(ev) {
+                  if (root.calendarService) root.calendarService.showEventDetails(ev)
+                }
                 onJoinClicked: function(url) {
                   if (root.calendarService) root.calendarService.joinTeamsMeeting(url)
                 }
@@ -451,7 +454,7 @@ Item {
             anchors.centerIn: parent
             visible: parent.count === 0
             text: "No events on this date."
-            color: Color.muted
+            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
             font.family: Style.font.family
             font.pixelSize: Style.font.body
           }
@@ -460,7 +463,7 @@ Item {
         // One-Tap Quick Event / Reminder Creators
         Text {
           text: "ONE-TAP REMINDER / BLOCK"
-          color: Color.muted
+          color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
           font.bold: true

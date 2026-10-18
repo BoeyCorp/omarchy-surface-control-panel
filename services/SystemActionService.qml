@@ -128,11 +128,15 @@ Item {
   // 3. Surface Hardware, Battery, Media & Environment Properties
   // ===========================================================================
   property int brightnessPercent: 80
+  property int pendingBrightnessPercent: 80
+  property bool brightnessSetQueued: false
   property bool nightlightActive: false
   property bool tailscaleConnected: false
   property bool bluetoothPowered: false
   property int bluetoothDeviceCount: 0
   property bool caffeineActive: false
+  property bool screenRecording: false
+  readonly property string stayAwakeStateDir: Quickshell.env("HOME") + "/.local/state/omarchy/indicators"
 
   property int batteryPercent: 100
   property string batteryStatus: "Charging"
@@ -200,9 +204,28 @@ Item {
   }
 
   function setBrightness(pct) {
-    var clamped = Math.max(5, Math.min(100, Math.round(Number(pct) || 50)))
+    var clamped = Math.max(1, Math.min(100, Math.round(Number(pct) || 0)))
     root.brightnessPercent = clamped
-    Quickshell.execDetached(["brightnessctl", "set", String(clamped) + "%"])
+    root.pendingBrightnessPercent = clamped
+
+    if (setBrightnessProc.running) {
+      root.brightnessSetQueued = true
+      return
+    }
+
+    root.brightnessSetQueued = false
+    setBrightnessProc.command = ["brightnessctl", "-q", "set", String(clamped) + "%"]
+    setBrightnessProc.running = true
+  }
+
+  Process {
+    id: setBrightnessProc
+    onRunningChanged: {
+      if (running) return
+      if (root.brightnessSetQueued) {
+        root.setBrightness(root.pendingBrightnessPercent)
+      }
+    }
   }
 
   function toggleNightlight() {
@@ -219,9 +242,40 @@ Item {
     Qt.callLater(refreshTelemetry)
   }
 
+  // Omarchy's idle service treats the stay-awake indicator file as the source of truth,
+  // so read it back instead of trusting a local flip.
   function toggleCaffeine() {
+    if (caffeineToggleProc.running) return
     root.caffeineActive = !root.caffeineActive
-    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-toggle-idle"])
+    caffeineToggleProc.running = true
+  }
+
+  function refreshCaffeine() {
+    if (!caffeineProbe.running) caffeineProbe.running = true
+  }
+
+  Process {
+    id: caffeineToggleProc
+    command: ["/usr/share/omarchy/bin/omarchy-toggle-idle", "toggle"]
+    onExited: root.refreshCaffeine()
+  }
+
+  Process {
+    id: caffeineProbe
+    command: ["bash", "-c", "mkdir -p \"$HOME/.local/state/omarchy/indicators\"; if [[ -f $HOME/.local/state/omarchy/indicators/stay-awake ]]; then echo yes; else echo no; fi"]
+    stdout: SplitParser {
+      onRead: function(line) { root.caffeineActive = String(line).trim() === "yes" }
+    }
+    onExited: caffeineStateDirWatcher.reload()
+  }
+
+  // Watch the directory: FileView cannot observe a file that does not exist yet.
+  FileView {
+    id: caffeineStateDirWatcher
+    path: root.stayAwakeStateDir
+    watchChanges: true
+    printErrors: false
+    onFileChanged: root.refreshCaffeine()
   }
 
   function switchWorkspace(wsNum) {
@@ -233,14 +287,15 @@ Item {
     Qt.callLater(refreshTelemetry)
   }
 
-  function pullActiveWindowToSurface() {
-    Quickshell.execDetached(["hyprctl", "dispatch", 'hl.dsp.window.move({ workspace = "9" })'])
-    Qt.callLater(refreshTelemetry)
+  function openWifiPanel() {
+    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-shell", "shell", "toggle", "omarchy.network", "{}"])
   }
 
-  function sendActiveWindowToUltrawide() {
-    Quickshell.execDetached(["hyprctl", "dispatch", 'hl.dsp.window.move({ workspace = "1" })'])
-    Qt.callLater(refreshTelemetry)
+  // omarchy-capture-screenrecording starts a region recording, or stops the
+  // one in progress, so the tile works as a toggle.
+  function toggleScreenRecording() {
+    root.screenRecording = !root.screenRecording
+    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-capture-screenrecording"])
   }
 
   function openThemePicker() {
@@ -251,8 +306,17 @@ Item {
     Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-shell", "shell", "toggle", "omarchy.clipboard", "{}"])
   }
 
+  function openPowerProfiles() {
+    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-shell", "shell", "toggle", "omarchy.power", "{}"])
+  }
+
+  function openOmarchyMenu() {
+    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-shell", "shell", "toggle", "omarchy.menu", "{\"menu\":\"root\"}"])
+  }
+
   function lockSession() {
-    Quickshell.execDetached(["loginctl", "lock-session"])
+    // Nothing in Omarchy listens for logind lock signals; lock through the shell like Super+Ctrl+L.
+    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-system-lock"])
   }
 
   function findActiveMprisPlayer() {
@@ -452,6 +516,72 @@ Item {
     onTriggered: root.refreshMedia()
   }
 
+  // ===========================================================================
+  // 5. Persistent Real-Time Event-Driven Backlight & Brightness Watcher
+  // ===========================================================================
+  Timer {
+    id: restartTimer
+    interval: 1000
+    repeat: false
+    onTriggered: brightnessWatcherProc.running = true
+  }
+
+  Process {
+    id: brightnessWatcherProc
+    running: true
+    command: [
+      "python3",
+      "-u",
+      "-c",
+      "import glob, os, sys, shutil, subprocess, time\n" +
+      "def read_pct():\n" +
+      "    for b in glob.glob('/sys/class/backlight/*/brightness'):\n" +
+      "        m = os.path.join(os.path.dirname(b), 'max_brightness')\n" +
+      "        if os.path.exists(m):\n" +
+      "            try:\n" +
+      "                cur = float(open(b).read().strip())\n" +
+      "                mx = float(open(m).read().strip())\n" +
+      "                if mx > 0:\n" +
+      "                    return int(round(cur * 100.0 / mx))\n" +
+      "            except Exception:\n" +
+      "                pass\n" +
+      "    return None\n" +
+      "p = read_pct()\n" +
+      "if p is not None:\n" +
+      "    print(p, flush=True)\n" +
+      "while True:\n" +
+      "    files = glob.glob('/sys/class/backlight/*/brightness')\n" +
+      "    has_inotify = (shutil.which('inotifywait') is not None) and len(files) > 0\n" +
+      "    cmd = ['inotifywait', '-m', '-q', '-e', 'modify,close_write'] + files if has_inotify else ['udevadm', 'monitor', '--udev', '--subsystem-match=backlight']\n" +
+      "    try:\n" +
+      "        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)\n" +
+      "        for line in iter(proc.stdout.readline, ''):\n" +
+      "            val = read_pct()\n" +
+      "            if val is not None:\n" +
+      "                print(val, flush=True)\n" +
+      "    except Exception:\n" +
+      "        pass\n" +
+      "    time.sleep(1)\n"
+    ]
+
+    stdout: SplitParser {
+      splitMarker: "\n"
+      onRead: function(line) {
+        var trimmed = line.trim()
+        if (!trimmed) return
+        var val = parseInt(trimmed, 10)
+        if (!isNaN(val) && val >= 0 && val <= 100) {
+          root.brightnessPercent = val
+        }
+      }
+    }
+
+    onExited: restartTimer.restart()
+  }
+
+  // ===========================================================================
+  // 6. System Telemetry & Periodic Sync
+  // ===========================================================================
   Process {
     id: telemetryProc
     property string outBuf: ""
@@ -493,6 +623,7 @@ Item {
       "nl = bool(sh('pgrep -x hyprsunset'))\n" +
       "ts = '100.' in sh('tailscale ip -4')\n" +
       "bt = 'Powered: yes' in sh('bluetoothctl show')\n" +
+      "rec = bool(sh('pgrep -f \"^gpu-screen-recorder\"'))\n" +
       "mons_raw = sh('hyprctl monitors -j')\n" +
       "ws_uw, ws_surf = 1, 10\n" +
       "try:\n" +
@@ -525,7 +656,7 @@ Item {
       "        curr = wd.get('current', {})\n" +
       "        if 'temperature_2m' in curr:\n" +
       "          t = round(curr['temperature_2m'])\n" +
-      "          u = wd.get('current_units', {}).get('temperature_2m', '\u00b0C')\n" +
+      "          u = wd.get('current_units', {}).get('temperature_2m', '\\u00b0C')\n" +
       "          w_summary = f'{t}{u} {loc_name}'.strip() if loc_name else f'{t}{u}'\n" +
       "          break\n" +
       "      except Exception: pass\n" +
@@ -555,7 +686,7 @@ Item {
       "  except Exception: pass\n" +
       "print(json.dumps({\n" +
       "  'vol': vol, 'muted': muted, 'micMuted': mic_muted, 'br': br,\n" +
-      "  'batPct': bat_pct, 'batStat': bat_stat, 'nightlight': nl, 'tailscale': ts, 'bt': bt,\n" +
+      "  'batPct': bat_pct, 'batStat': bat_stat, 'nightlight': nl, 'tailscale': ts, 'bt': bt, 'rec': rec,\n" +
       "  'activeWsUltrawide': ws_uw, 'activeWsSurface': ws_surf,\n" +
       "  'weatherSummary': w_summary, 'hostname': host_name,\n" +
       "  'unraidHost': unraid_host, 'unraidStatus': unraid_stat\n" +
@@ -582,12 +713,15 @@ Item {
         root.fallbackVolumePercent = Number(d.vol) || 0
         root.fallbackAudioMuted = d.muted === true
         root.fallbackMicMuted = d.micMuted === true
-        root.brightnessPercent = Number(d.br) || 80
+        if (!brightnessWatcherProc.running) {
+          root.brightnessPercent = Number(d.br) || 80
+        }
         root.batteryPercent = Number(d.batPct) || 100
         root.batteryStatus = String(d.batStat || "OK")
         root.nightlightActive = d.nightlight === true
         root.tailscaleConnected = d.tailscale === true
         root.bluetoothPowered = d.bt === true
+        root.screenRecording = d.rec === true
 
         if (typeof d.activeWsSurface === "number" && d.activeWsSurface > 0)
           root.fallbackWsSurface = d.activeWsSurface
@@ -623,8 +757,10 @@ Item {
   }
 
   Component.onCompleted: {
+    if (!brightnessWatcherProc.running) brightnessWatcherProc.running = true
     root.resolvePhysicalSink()
     root.refreshTelemetry()
     root.refreshMedia()
+    root.refreshCaffeine()
   }
 }

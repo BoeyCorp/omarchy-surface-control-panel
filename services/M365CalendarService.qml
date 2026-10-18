@@ -144,6 +144,47 @@ Item {
     Quickshell.execDetached([root.outlookBin, "open", "https://outlook.cloud.microsoft/calendar/view/workweek"])
   }
 
+  readonly property string eventWorkspace: "8"
+
+  // Event shown in the details popup (ShellContent hosts it); null when closed.
+  property var detailEvent: null
+
+  function showEventDetails(ev) {
+    root.detailEvent = ev || null
+  }
+
+  function closeEventDetails() {
+    root.detailEvent = null
+  }
+
+  // Opens the event itself when M365 gave us a WebLink; otherwise (ICS-only or
+  // local events) falls back to that event's day in the Outlook calendar.
+  function openEvent(ev) {
+    var link = String((ev && ev.webLink) || "").trim()
+    if (!link) {
+      var parts = String((ev && ev.dateKey) || "").split("-")
+      link = parts.length === 3
+        ? "https://outlook.cloud.microsoft/calendar/view/day/" + parts[0] + "/" + Number(parts[1]) + "/" + Number(parts[2])
+        : "https://outlook.cloud.microsoft/calendar/view/workweek"
+    }
+    openOutlookOnWorkspace(link)
+  }
+
+  // Opens a link in Omaoutlook, then moves its window to the event workspace and
+  // follows it there. A cold start can take a few seconds to map the window.
+  function openOutlookOnWorkspace(url) {
+    var ws = root.eventWorkspace
+    Quickshell.execDetached(["bash", "-c",
+      "\"$1\" open \"$2\"\n" +
+      "for _ in $(seq 100); do\n" +
+      "  hyprctl clients -j | jq -e 'any(.[]; .class == \"omaoutlook\")' >/dev/null && break\n" +
+      "  sleep 0.1\n" +
+      "done\n" +
+      "hyprctl dispatch 'hl.dsp.window.move({ workspace = \"'\"$3\"'\", follow = false, window = \"class:^(omaoutlook)$\" })' >/dev/null\n" +
+      "hyprctl dispatch 'hl.dsp.focus({ workspace = \"'\"$3\"'\" })' >/dev/null\n",
+      "outlook-open", root.outlookBin, String(url), ws])
+  }
+
   function composeEmail() {
     Quickshell.execDetached([root.outlookBin, "compose"])
   }

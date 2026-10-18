@@ -21,9 +21,9 @@ Item {
   property var todayTokensByAgent: ({ claude: 0, antigravity: 0, codex: 0 })
   property var activeAgentCounts: ({ claude: 0, antigravity: 0, codex: 0 })
   property var activeSessions: []
-  property var claudeOverview: ({ model: "Claude", activeCount: 0, state: "ok", message: "", buckets: [] })
-  property var antigravityOverview: ({ model: "Gemini", activeCount: 0, state: "ok", message: "", buckets: [] })
-  property var codexOverview: ({ model: "Codex", activeCount: 0, state: "ok", message: "", buckets: [] })
+  property var claudeOverview: ({ model: "Claude", activeCount: 0, state: "ok", message: "", quotaGroups: [] })
+  property var antigravityOverview: ({ model: "Gemini", activeCount: 0, state: "ok", message: "", quotaGroups: [] })
+  property var codexOverview: ({ model: "Codex", activeCount: 0, state: "ok", message: "", quotaGroups: [] })
   property var topTools: []
 
   function formatNumber(n) {
@@ -89,21 +89,32 @@ Item {
       "    try:\n" +
       "        clean_iso = str(iso_str).replace('Z', '+00:00')\n" +
       "        target_dt = datetime.datetime.fromisoformat(clean_iso)\n" +
+      "        local_dt = target_dt.astimezone()\n" +
       "        now_dt = datetime.datetime.now(datetime.timezone.utc)\n" +
       "        diff = (target_dt - now_dt).total_seconds()\n" +
-      "        if diff <= 0: return 'Resets now'\n" +
-      "        minutes = int(diff // 60)\n" +
-      "        hours = int(minutes // 60)\n" +
-      "        days = int(hours // 24)\n" +
-      "        if days > 0:\n" +
-      "            rem_h = hours % 24\n" +
-      "            return f'Resets in {days}d {rem_h}h' if rem_h > 0 else f'Resets in {days}d'\n" +
-      "        if hours > 0:\n" +
-      "            rem_m = minutes % 60\n" +
-      "            return f'Resets in {hours}h {rem_m}m' if rem_m > 0 else f'Resets in {hours}h'\n" +
-      "        if minutes > 0: return f'Resets in {minutes}m'\n" +
-      "        return f'Resets in {int(diff)}s'\n" +
-      "    except Exception: return str(iso_str)\n" +
+      "        exact = local_dt.strftime('%I:%M %p')\n" +
+      "        if diff <= 0:\n" +
+      "            cd = 'Resets now'\n" +
+      "        else:\n" +
+      "            minutes = int(diff // 60)\n" +
+      "            hours = int(minutes // 60)\n" +
+      "            days = int(hours // 24)\n" +
+      "            if days > 0:\n" +
+      "                rem_h = hours % 24\n" +
+      "                cd = f'Resets in {days}d {rem_h}h'\n" +
+      "            elif hours > 0:\n" +
+      "                rem_m = minutes % 60\n" +
+      "                cd = f'Resets in {hours}h {rem_m}m'\n" +
+      "            else:\n" +
+      "                cd = f'Resets in {max(1, minutes)}m'\n" +
+      "        if cd and exact:\n" +
+      "            return f'{cd} - {exact}'\n" +
+      "        if cd:\n" +
+      "            return cd\n" +
+      "        if exact:\n" +
+      "            return f'Resets {exact}'\n" +
+      "        return ''\n" +
+      "    except Exception: return ''\n" +
       "active_agent_counts = d.get('activeAgentCounts', {})\n" +
       "if not isinstance(active_agent_counts, dict):\n" +
       "    active_agent_counts = {'claude': 0, 'antigravity': 0, 'codex': 0}\n" +
@@ -136,7 +147,7 @@ Item {
       "    st = quota_status.get(p_id) or {}\n" +
       "    model_name = p_data.get('currentModel') or default_model\n" +
       "    if not model_name or str(model_name).startswith('<'): model_name = default_model\n" +
-      "    act_count = active_agent_counts.get(p_id, 0)\n" +
+      "    act_count = int(active_agent_counts.get(p_id, 0))\n" +
       "    state = st.get('state', 'ok')\n" +
       "    msg = st.get('message', '')\n" +
       "    q_groups = p_data.get('quotaGroups') or []\n" +
@@ -149,10 +160,11 @@ Item {
       "                q_groups.append(g)\n" +
       "            elif p_id == 'codex' and ('codex' in gn or 'openai' in gn):\n" +
       "                q_groups.append(g)\n" +
-      "    buckets = []\n" +
+      "    groups_list = []\n" +
       "    for g in q_groups:\n" +
       "        g_name = g.get('name', '')\n" +
       "        g_color = g.get('color', '')\n" +
+      "        b_list = []\n" +
       "        for b in g.get('buckets', []):\n" +
       "            rem_pct = b.get('remainingPercent')\n" +
       "            if rem_pct is None:\n" +
@@ -164,25 +176,31 @@ Item {
       "            used_pct = max(0, min(100, int(used_pct)))\n" +
       "            raw_reset = b.get('resetTime') or b.get('resetsAt') or b.get('reset_time') or ''\n" +
       "            fmt_reset = format_reset_time(raw_reset)\n" +
-      "            buckets.append({\n" +
+      "            b_list.append({\n" +
       "                'label': b.get('label') or b.get('name') or 'Limit',\n" +
       "                'name': b.get('name') or b.get('label') or 'Limit',\n" +
-      "                'groupName': g_name,\n" +
       "                'remainingPercent': rem_pct,\n" +
       "                'usedPercent': used_pct,\n" +
+      "                'burnRateText': b.get('burnRateText') or '',\n" +
       "                'paceMarker': b.get('paceMarker'),\n" +
       "                'paceAhead': bool(b.get('paceAhead', False)),\n" +
       "                'paceText': b.get('paceText') or b.get('forecastText') or '',\n" +
-      "                'burnRateText': b.get('burnRateText') or '',\n" +
-      "                'resetTime': fmt_reset,\n" +
+      "                'forecastText': b.get('forecastText') or '',\n" +
+      "                'paceSeverity': b.get('paceSeverity') or 'ok',\n" +
+      "                'resetText': fmt_reset,\n" +
       "                'color': b.get('color') or g_color\n" +
       "            })\n" +
+      "        groups_list.append({\n" +
+      "            'name': g_name,\n" +
+      "            'color': g_color,\n" +
+      "            'buckets': b_list\n" +
+      "        })\n" +
       "    overviews[p_id] = {\n" +
       "        'model': model_name,\n" +
       "        'activeCount': act_count,\n" +
       "        'state': state,\n" +
       "        'message': msg,\n" +
-      "        'buckets': buckets\n" +
+      "        'quotaGroups': groups_list\n" +
       "    }\n" +
       "tool_usage = d.get('toolUsage', {})\n" +
       "if isinstance(tool_usage, dict):\n" +

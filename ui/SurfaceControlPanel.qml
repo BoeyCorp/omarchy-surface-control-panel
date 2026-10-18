@@ -1,16 +1,12 @@
 import QtQuick 6.11
 import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
 import Quickshell.Hyprland
 import qs.Commons
 import "../services"
 
 // Root service for boeycorp.surface-panel.
-// Supports TWO windowing modes on the Surface touchscreen (eDP-1):
-//   1. "workspace" (DEFAULT): Full-screen FloatingWindow bound via Hyprland
-//      window rule to eDP-1 Workspace 10.
-//   2. "overlay": LayerShell PanelWindow pinned directly to eDP-1 on WlrLayer.Overlay.
+// Functions as a regular application window (xdg_toplevel FloatingWindow).
 Item {
   id: root
 
@@ -19,9 +15,7 @@ Item {
 
   property string targetMonitor: "eDP-1"
   property int targetWorkspace: 10
-  property string windowMode: "workspace" // "workspace" | "overlay"
-  property bool workspaceWindowEnabled: true
-  property bool overlayVisible: false
+  property bool appWindowOpen: true
   property string activeTab: "home"
   property var deckData: ({})
 
@@ -45,9 +39,6 @@ Item {
     if (!settings) return
     if (settings.targetMonitor) root.targetMonitor = String(settings.targetMonitor)
     if (settings.targetWorkspace) root.targetWorkspace = Number(settings.targetWorkspace) || 10
-    if (settings.defaultMode === "overlay" || settings.defaultMode === "workspace") {
-      root.windowMode = String(settings.defaultMode)
-    }
     if (settings.m365IcsUrl !== undefined) {
       calService.icsUrl = String(settings.m365IcsUrl || "")
     }
@@ -56,38 +47,38 @@ Item {
     }
   }
 
-  function toggleWindowMode() {
-    if (root.windowMode === "workspace") {
-      root.windowMode = "overlay"
-      root.overlayVisible = true
-    } else {
-      root.overlayVisible = false
-      root.windowMode = "workspace"
-      root.workspaceWindowEnabled = true
-      focusSurfaceWorkspace()
-    }
-  }
-
-  function focusSurfaceWorkspace() {
-    root.workspaceWindowEnabled = true
+  function focusAppWindow() {
     Quickshell.execDetached(["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "' + String(root.targetWorkspace) + '" })'])
+    Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "title:^Omarchy Surface Control Panel$"])
   }
 
-  function toggleOverlay() {
-    if (root.windowMode !== "overlay") {
-      root.windowMode = "overlay"
-      root.overlayVisible = true
+  Timer {
+    id: launchFocusTimer
+    interval: 120
+    repeat: false
+    onTriggered: root.focusAppWindow()
+  }
+
+  function launch() {
+    if (!root.appWindowOpen || !appWindow.visible) {
+      root.appWindowOpen = false
+      root.appWindowOpen = true
+      launchFocusTimer.restart()
     } else {
-      root.overlayVisible = !root.overlayVisible
+      root.focusAppWindow()
     }
+  }
+
+  function closeApp() {
+    root.appWindowOpen = false
   }
 
   function toggle() {
-    if (root.windowMode === "overlay") {
-      toggleOverlay()
-    } else {
-      focusSurfaceWorkspace()
-    }
+    root.launch()
+  }
+
+  function focusSurfaceWorkspace() {
+    root.launch()
   }
 
   M365CalendarService {
@@ -135,74 +126,37 @@ Item {
 
   IpcHandler {
     target: "boeycorp.surface-panel"
+    function launch() { root.launch() }
+    function closeApp() { root.closeApp() }
     function toggle() { root.toggle() }
     function focusWorkspace() { root.focusSurfaceWorkspace() }
-    function toggleOverlay() { root.toggleOverlay() }
-    function setMode(mode: string) {
-      if (mode === "overlay") {
-        root.windowMode = "overlay"
-        root.overlayVisible = true
-      } else {
-        root.overlayVisible = false
-        root.windowMode = "workspace"
-        root.workspaceWindowEnabled = true
-      }
-    }
+    function toggleOverlay() { root.launch() }
     function refreshCalendar() { calService.refresh() }
     function openTab(tabId: string) {
       if (tabId === "home" || tabId === "calendar" || tabId === "deck" || tabId === "studio") {
         root.activeTab = tabId
-        if (root.windowMode === "workspace") {
-          root.focusSurfaceWorkspace()
-        } else {
-          root.overlayVisible = true
-        }
+        root.launch()
       }
     }
   }
 
   // ===========================================================================
-  // MODE 1 (DEFAULT): Workspace 10 Full-Screen Window on eDP-1
+  // Regular Application Window (xdg_toplevel)
   // ===========================================================================
   FloatingWindow {
-    id: workspaceWindow
+    id: appWindow
     title: "Omarchy Surface Control Panel"
-    visible: root.windowMode === "workspace" && root.workspaceWindowEnabled
-    color: Color.background || "#1a1b26"
-    implicitWidth: 1500
-    implicitHeight: 1000
+    visible: root.appWindowOpen
+    implicitWidth: 1280
+    implicitHeight: 820
     minimumSize: Qt.size(900, 600)
+    color: Color.background || "#1a1b26"
 
-    ShellContent {
-      anchors.fill: parent
-      calendarService: calService
-      systemService: sysService
-      surfaceService: surfService
-      agentService: agentBridge
-      deckData: root.deckData
-      activeTab: root.activeTab
-      windowMode: "workspace"
-      onToggleWindowMode: root.toggleWindowMode()
-      onFocusWorkspaceRequested: root.focusSurfaceWorkspace()
-      onActiveTabChanged: {
-        if (root.activeTab !== activeTab) root.activeTab = activeTab
+    onVisibleChanged: {
+      if (!visible) {
+        root.appWindowOpen = false
       }
     }
-  }
-
-  // ===========================================================================
-  // MODE 2: LayerShell Overlay Window on eDP-1
-  // ===========================================================================
-  PanelWindow {
-    id: overlayWindow
-    screen: root.surfaceScreen
-    visible: root.windowMode === "overlay" && root.overlayVisible
-    anchors { top: true; bottom: true; left: true; right: true }
-    color: Color.background || "#1a1b26"
-    WlrLayershell.namespace: "omarchy-surface-control-panel"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
-    exclusionMode: ExclusionMode.Ignore
 
     ShellContent {
       anchors.fill: parent
@@ -212,10 +166,7 @@ Item {
       agentService: agentBridge
       deckData: root.deckData
       activeTab: root.activeTab
-      windowMode: "overlay"
-      onToggleWindowMode: root.toggleWindowMode()
-      onCloseOverlayRequested: root.overlayVisible = false
-      onFocusWorkspaceRequested: root.focusSurfaceWorkspace()
+      onCloseAppRequested: root.closeApp()
       onActiveTabChanged: {
         if (root.activeTab !== activeTab) root.activeTab = activeTab
       }

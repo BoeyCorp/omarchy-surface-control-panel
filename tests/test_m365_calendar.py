@@ -75,8 +75,8 @@ class TestM365Calendar(unittest.TestCase):
                 "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc123"
             )
         )
-        self.assertEqual(arch_events[0]["startText"], "12:00")
-        self.assertEqual(arch_events[0]["endText"], "12:45")
+        self.assertEqual(arch_events[0]["startText"], "12:00 PM")
+        self.assertEqual(arch_events[0]["endText"], "12:45 PM")
         self.assertEqual(arch_events[0]["dateKey"], "2026-10-18")
         self.assertEqual(arch_events[0]["status"], "BUSY")
         self.assertFalse(arch_events[0]["isAllDay"])
@@ -432,8 +432,8 @@ console.log("CalendarModel.js tests passed!");
         assert res is not None
         self.assertEqual(res["id"], "rest-evt-001")
         self.assertEqual(res["title"], "Quarterly Planning & Architecture")
-        self.assertEqual(res["startText"], "10:00")
-        self.assertEqual(res["endText"], "11:30")
+        self.assertEqual(res["startText"], "10:00 AM")
+        self.assertEqual(res["endText"], "11:30 AM")
         self.assertEqual(res["dateKey"], "2026-10-18")
         self.assertEqual(res["location"], "Redmond Conference 42")
         self.assertEqual(res["teamsUrl"], "https://teams.microsoft.com/l/meetup-join/q4plan")

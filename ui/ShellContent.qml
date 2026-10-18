@@ -2,6 +2,7 @@ import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
 import "views"
+import "components"
 
 Rectangle {
   id: root
@@ -12,11 +13,9 @@ Rectangle {
   property var agentService: null
   property var deckData: ({})
   property string activeTab: "home"
-  property string windowMode: "workspace"
 
-  signal toggleWindowMode()
+  signal closeAppRequested()
   signal closeOverlayRequested()
-  signal focusWorkspaceRequested()
 
   readonly property var tabs: ["home", "calendar", "deck", "studio"]
 
@@ -48,10 +47,9 @@ Rectangle {
       root.activeTab = "studio"
       event.accepted = true
     } else if (event.key === Qt.Key_Escape) {
-      if (root.windowMode === "overlay") {
-        root.closeOverlayRequested()
-        event.accepted = true
-      }
+      if (root.calendarService && root.calendarService.detailEvent) root.calendarService.closeEventDetails()
+      else root.closeAppRequested()
+      event.accepted = true
     }
   }
 
@@ -67,10 +65,8 @@ Rectangle {
       Layout.fillWidth: true
       systemService: root.systemService
       surfaceService: root.surfaceService
-      windowMode: root.windowMode
-      onToggleWindowMode: root.toggleWindowMode()
-      onCloseOverlayRequested: root.closeOverlayRequested()
-      onFocusWorkspaceRequested: root.focusWorkspaceRequested()
+      onCloseAppRequested: root.closeAppRequested()
+      onCloseOverlayRequested: root.closeAppRequested()
     }
 
     Item {
@@ -151,5 +147,12 @@ Rectangle {
         }
       }
     }
+  }
+
+  // Full-window details popup for a tapped calendar event.
+  EventDetailPopup {
+    anchors.fill: parent
+    z: 100
+    calendarService: root.calendarService
   }
 }

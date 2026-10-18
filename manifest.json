@@ -5,41 +5,29 @@
   "version": "0.1.0",
   "author": "BoeyCorp & contributors",
   "license": "MIT",
-  "description": "Touch-first full-screen Omarchy control panel for Microsoft Surface (eDP-1): live Microsoft 365 calendar & Outlook/Teams cockpit, quick system toggles, StreamDeck macro grid, and Surface Pen/Dial studio.",
+  "description": "Touch-first desktop app for Microsoft Surface (eDP-1): live Microsoft 365 calendar & Outlook/Teams cockpit, quick system toggles, StreamDeck macro grid, and Surface Pen/Dial studio.",
   "kinds": [
     "service",
     "bar-widget"
   ],
-  "keepLoaded": true,
+  "keepLoaded": false,
   "entryPoints": {
     "service": "ui/SurfaceControlPanel.qml",
     "barWidget": "ui/BarWidget.qml"
   },
   "barWidget": {
     "displayName": "Surface Control Panel",
-    "description": "Summon, focus Workspace 10, or toggle Overlay mode for the Surface touch control panel.",
+    "description": "Launch the Surface Control Panel touch application from the Omarchy bar.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "defaultMode": "workspace",
       "targetMonitor": "eDP-1",
       "targetWorkspace": 10,
       "m365IcsUrl": "",
-      "refreshMinutes": 5,
-      "showNextEventInBar": true
+      "refreshMinutes": 5
     },
     "schema": [
-      {
-        "key": "defaultMode",
-        "type": "enum",
-        "label": "Default display mode on Surface (eDP-1)",
-        "options": [
-          "workspace",
-          "overlay"
-        ],
-        "defaultValue": "workspace"
-      },
       {
         "key": "targetMonitor",
         "type": "string",
@@ -69,12 +57,6 @@
         "max": 60,
         "step": 1,
         "defaultValue": 5
-      },
-      {
-        "key": "showNextEventInBar",
-        "type": "boolean",
-        "label": "Show next M365 meeting countdown in bar",
-        "defaultValue": true
       }
     ]
   }

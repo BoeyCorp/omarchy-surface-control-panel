@@ -10,8 +10,7 @@ Rectangle {
 
   property var systemService: null
   property var surfaceService: null
-  property string windowMode: "workspace" // "workspace" | "overlay"
-  signal toggleWindowMode()
+  signal closeAppRequested()
   signal closeOverlayRequested()
   signal focusWorkspaceRequested()
 
@@ -166,33 +165,6 @@ Rectangle {
 
     Item { Layout.fillWidth: true }
 
-    // Quick "Focus WS 10" tap action when in overlay mode
-    Rectangle {
-      visible: root.windowMode === "overlay"
-      height: Style.space(32)
-      width: focusWsText.implicitWidth + Style.space(20)
-      radius: Style.space(6)
-      color: Qt.rgba(0.62, 0.81, 0.42, 0.2)
-      border.width: 1
-      border.color: "#9ece6a"
-
-      Text {
-        id: focusWsText
-        anchors.centerIn: parent
-        text: "Focus WS 10"
-        color: Color.foreground
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        font.bold: true
-      }
-
-      MouseArea {
-        anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
-        onPressed: root.focusSurfaceWorkspace()
-      }
-    }
-
     // Surface Pen Status Chip
     Rectangle {
       id: penChip
@@ -255,32 +227,6 @@ Rectangle {
       }
     }
 
-    // Window Mode Toggle Pill (WS 10 Default ⇄ LayerShell Overlay)
-    Rectangle {
-      height: Style.space(32)
-      width: modeText.implicitWidth + Style.space(22)
-      radius: Style.space(6)
-      color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.18)
-      border.width: 1
-      border.color: Color.accent
-
-      Text {
-        id: modeText
-        anchors.centerIn: parent
-        text: root.windowMode === "overlay" ? "Mode: Overlay (eDP-1)" : "Mode: Workspace 10"
-        color: Color.foreground
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        font.bold: true
-      }
-
-      MouseArea {
-        anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
-        onPressed: root.toggleWindowMode()
-      }
-    }
-
     // Battery Chip
     Rectangle {
       height: Style.space(32)
@@ -301,9 +247,8 @@ Rectangle {
       }
     }
 
-    // Dismiss button when in Overlay mode
+    // Close button (always visible in regular app header)
     Rectangle {
-      visible: root.windowMode === "overlay"
       width: Style.space(34)
       height: Style.space(32)
       radius: Style.space(6)
@@ -323,7 +268,7 @@ Rectangle {
       MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onPressed: root.closeOverlayRequested()
+        onPressed: root.closeAppRequested()
       }
     }
   }

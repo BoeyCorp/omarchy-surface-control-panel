@@ -1,8 +1,8 @@
 import QtQuick 6.11
 import QtQuick.Layouts
+import QtQuick.Effects
 import qs.Commons
 import "../components"
-import "../../model/CalendarModel.js" as CalendarModel
 
 Item {
   id: root
@@ -13,24 +13,23 @@ Item {
   property var agentService: null
   signal requestViewChange(string viewId)
 
-  readonly property var nextUp: calendarService ? calendarService.nextUpEvent : null
-  readonly property var weekDays: CalendarModel.currentWeekStrip(
-    new Date(),
-    calendarService ? calendarService.selectedDateKey : "",
-    calendarService ? calendarService.eventsByDate : ({})
-  )
 
-  readonly property var activeDayEvents: (calendarService && Array.isArray(calendarService.selectedDayEvents)) ? calendarService.selectedDayEvents : []
-  readonly property var fallbackUpcomingEvents: {
-    if (!calendarService) return []
-    if (Array.isArray(calendarService.recentOrUpcomingEvents) && calendarService.recentOrUpcomingEvents.length > 0)
-      return calendarService.recentOrUpcomingEvents
-    if (Array.isArray(calendarService.events) && calendarService.events.length > 0)
-      return calendarService.events
-    return []
+  // Agenda shows only events that have not ended yet (in-progress meetings stay
+  // until their end time), soonest first, across all upcoming days.
+  readonly property var displayedAgendaEvents: {
+    if (!calendarService || !Array.isArray(calendarService.events)) return []
+    var now = Number(calendarService.nowMs) || Date.now()
+    var list = []
+    for (var i = 0; i < calendarService.events.length; i++) {
+      var ev = calendarService.events[i]
+      if (ev && Number(ev.endMs) > now) list.push(ev)
+    }
+    list.sort(function(x, y) { return (Number(x.startMs) - Number(y.startMs)) || (Number(x.endMs) - Number(y.endMs)) })
+    return list
   }
-  readonly property bool isShowingFallbackEvents: activeDayEvents.length === 0 && fallbackUpcomingEvents.length > 0
-  readonly property var displayedAgendaEvents: activeDayEvents.length > 0 ? activeDayEvents : fallbackUpcomingEvents
+
+  // The three dashboard panels share the row width equally, whatever their content.
+  readonly property real columnWidth: Math.max(0, (columnsRow.width - columnsRow.spacing * 2) / 3)
 
   function formatNum(n) {
     if (root.agentService && typeof root.agentService.formatNumber === "function") {
@@ -53,16 +52,16 @@ Item {
   }
 
   RowLayout {
+    id: columnsRow
     anchors.fill: parent
     spacing: Style.space(14)
 
     // =========================================================================
-    // COLUMN 1: Microsoft 365 Live Calendar & Omaoutlook Cockpit
+    // COLUMN 1: Microsoft 365 Agenda
     // =========================================================================
     Rectangle {
       Layout.fillHeight: true
-      Layout.fillWidth: true
-      Layout.preferredWidth: 115
+      Layout.preferredWidth: root.columnWidth
       radius: Math.max(Style.space(10), Style.cornerRadius)
       color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
       border.width: 1
@@ -73,211 +72,16 @@ Item {
         anchors.margins: Style.space(14)
         spacing: Style.space(10)
 
-        // Header + M365 Unread Badge
-        RowLayout {
-          Layout.fillWidth: true
-
-          Text {
-            text: "MICROSOFT 365 AGENDA"
-            color: Color.accent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            font.bold: true
-          }
-
-          Item { Layout.fillWidth: true }
-
-          Rectangle {
-            height: Style.space(24)
-            width: outlookRow.implicitWidth + Style.space(16)
-            radius: Style.space(6)
-            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
-            border.width: 1
-            border.color: Color.accent
-
-            Row {
-              id: outlookRow
-              anchors.centerIn: parent
-              spacing: Style.space(6)
-
-              Text {
-                text: {
-                  var unread = (root.calendarService && root.calendarService.outlook)
-                    ? Number(root.calendarService.outlook.unread) || 0 : 0
-                  return unread > 0 ? ("Outlook • " + unread + " Unread") : "Outlook M365"
-                }
-                color: Color.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              onClicked: if (root.calendarService) root.calendarService.openOutlookInbox()
-            }
-          }
-        }
-
-        // Next Up Hero Banner
-        Rectangle {
-          Layout.fillWidth: true
-          implicitHeight: Style.space(108)
-          radius: Math.max(Style.space(8), Style.cornerRadius)
-          color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.14)
-          border.width: 1
-          border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.45)
-          clip: true
-
-          ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: Style.space(10)
-            spacing: Style.space(4)
-
-            RowLayout {
-              Layout.fillWidth: true
-              Text {
-                text: root.nextUp
-                  ? ("NEXT UP • " + (root.calendarService ? root.calendarService.nextUpCountdown : ""))
-                  : "NO UPCOMING MEETINGS"
-                color: Color.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-              Item { Layout.fillWidth: true }
-              Text {
-                text: root.nextUp ? (root.nextUp.startText + " – " + root.nextUp.endText) : "All Clear"
-                color: Color.foreground
-                opacity: 0.8
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            Text {
-              Layout.fillWidth: true
-              text: root.nextUp
-                ? String(root.nextUp.title || "Meeting")
-                : "Tap below to open Microsoft 365 Calendar or add a reminder"
-              color: Color.foreground
-              font.family: Style.font.family
-              font.pixelSize: Style.font.heading
-              font.bold: true
-              elide: Text.ElideRight
-            }
-
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(8)
-
-              Rectangle {
-                Layout.fillWidth: true
-                height: Style.space(34)
-                radius: Style.space(6)
-                color: Color.accent
-
-                Text {
-                  anchors.centerIn: parent
-                  text: (root.nextUp && root.nextUp.teamsUrl)
-                    ? "▶ Tap to Join Teams Meeting"
-                    : "Open Microsoft 365 Calendar"
-                  color: Color.background
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  onClicked: {
-                    if (!root.calendarService) return
-                    if (root.nextUp && root.nextUp.teamsUrl)
-                      root.calendarService.joinTeamsMeeting(root.nextUp.teamsUrl)
-                    else
-                      root.calendarService.openOutlookCalendar()
-                  }
-                }
-              }
-
-              Rectangle {
-                width: Style.space(88)
-                height: Style.space(34)
-                radius: Style.space(6)
-                color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
-                border.width: 1
-                border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.2)
-
-                Text {
-                  anchors.centerIn: parent
-                  text: "Outlook Cal"
-                  color: Color.foreground
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  onClicked: if (root.calendarService) root.calendarService.openOutlookCalendar()
-                }
-              }
-
-              Rectangle {
-                width: Style.space(86)
-                height: Style.space(34)
-                radius: Style.space(6)
-                color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
-                border.width: 1
-                border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.2)
-
-                Text {
-                  anchors.centerIn: parent
-                  text: "+ New Mail"
-                  color: Color.foreground
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                }
-
-                MouseArea {
-                  anchors.fill: parent
-                  onClicked: if (root.calendarService) root.calendarService.composeEmail()
-                }
-              }
-            }
-          }
-
-          // Progress bar at the bottom of the Next Up Hero Banner when calendarService.nextUpProgress > 0
-          Rectangle {
-            id: nextUpProgressBar
-            visible: !!(root.calendarService && root.calendarService.nextUpProgress > 0)
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
-            height: Style.space(4)
-            width: {
-              if (!root.calendarService || !(root.calendarService.nextUpProgress > 0)) return 0
-              var p = Number(root.calendarService.nextUpProgress) || 0
-              if (p > 1.0) p = p / 100.0
-              return Math.max(0, Math.min(parent.width, parent.width * p))
-            }
-            color: Color.accent
-          }
-        }
-
-        // Section header when showing recent/upcoming fallback events
         Text {
-          visible: root.isShowingFallbackEvents
           Layout.fillWidth: true
-          text: "RECENT / UPCOMING M365 EVENTS"
-          color: Color.muted
+          text: "MICROSOFT 365 AGENDA"
+          color: Color.accent
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
           font.bold: true
         }
 
-        // Day Agenda List
+        // Upcoming Agenda List
         ListView {
           Layout.fillWidth: true
           Layout.fillHeight: true
@@ -293,6 +97,9 @@ Item {
               id: agendaCard
               anchors.fill: parent
               eventData: modelData
+              onOpenClicked: function(ev) {
+                if (root.calendarService) root.calendarService.showEventDetails(ev)
+              }
               onJoinClicked: function(url) {
                 if (root.calendarService) root.calendarService.joinTeamsMeeting(url)
               }
@@ -307,80 +114,27 @@ Item {
                 }
               }
             }
-
-            MouseArea {
-              anchors.fill: parent
-              z: -1
-              onClicked: {
-                if (modelData && modelData.dateKey && root.calendarService) {
-                  root.calendarService.selectedDateKey = modelData.dateKey
-                }
-              }
-            }
           }
 
           Text {
             anchors.centerIn: parent
             visible: parent.count === 0
-            text: "No events scheduled for selected day.\nTap 'Calendar' tab below to add or configure M365 ICS."
+            text: "No upcoming events.\nTap 'Calendar' tab below to add or configure M365 ICS."
             horizontalAlignment: Text.AlignHCenter
-            color: Color.muted
+            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
             font.family: Style.font.family
             font.pixelSize: Style.font.body
-          }
-        }
-
-        // 7-Day Touch Week Strip
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(4)
-
-          Repeater {
-            model: root.weekDays
-            delegate: Rectangle {
-              Layout.fillWidth: true
-              height: Style.space(36)
-              radius: Style.space(6)
-              color: modelData.isSelected
-                ? Color.accent
-                : (modelData.isToday
-                    ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.2)
-                    : Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.7))
-              border.width: 1
-              border.color: modelData.isToday ? Color.accent : "transparent"
-
-              Column {
-                anchors.centerIn: parent
-                spacing: 1
-                Text {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  text: modelData.label
-                  color: modelData.isSelected ? Color.background : Color.foreground
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  font.bold: modelData.isToday || modelData.isSelected
-                }
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                  if (root.calendarService) root.calendarService.selectedDateKey = modelData.key
-                }
-              }
-            }
           }
         }
       }
     }
 
     // =========================================================================
-    // COLUMN 2: Touch Quick-Action Matrix & Sliders
+    // COLUMN 2: Touch Quick-Action Matrix, Sliders & Now Playing
     // =========================================================================
     Rectangle {
       Layout.fillHeight: true
-      Layout.fillWidth: true
-      Layout.preferredWidth: 125
+      Layout.preferredWidth: root.columnWidth
       radius: Math.max(Style.space(10), Style.cornerRadius)
       color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
       border.width: 1
@@ -403,29 +157,55 @@ Item {
           Item { Layout.fillWidth: true }
           Text {
             text: "Touch-First Matrix"
-            color: Color.muted
+            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
           }
         }
 
+        // One row per function group, each with its own colour:
+        // audio, screen, connectivity, capture & tools, power & session.
         GridLayout {
           Layout.fillWidth: true
           Layout.fillHeight: true
           columns: 3
+          rows: 5
           rowSpacing: Style.space(8)
           columnSpacing: Style.space(8)
 
+
+          // Audio (purple)
           TouchTile {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            badge: "VPN"
-            stateText: (root.systemService && root.systemService.tailscaleConnected) ? "ON" : "Panel"
-            label: "Tailscale"
-            active: root.systemService ? root.systemService.tailscaleConnected : false
-            onTapped: if (root.systemService) root.systemService.toggleTailscale()
+            badge: "SPKR"
+            stateText: (root.systemService && root.systemService.audioMuted) ? "MUTED" : "LIVE"
+            label: "Audio Mute"
+            accentRole: "purple"
+            active: root.systemService ? root.systemService.audioMuted : false
+            onTapped: if (root.systemService) root.systemService.toggleAudioMute()
+          }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "MIC"
+            stateText: (root.systemService && root.systemService.micMuted) ? "MUTED" : "LIVE"
+            label: "Mic Mute"
+            accentRole: "purple"
+            active: root.systemService ? root.systemService.micMuted : false
+            onTapped: if (root.systemService) root.systemService.toggleMicMute()
+          }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "AUDIO"
+            stateText: "Switch"
+            label: "Change Output"
+            accentRole: "purple"
+            onTapped: if (root.systemService) root.systemService.switchAudioOutput()
           }
 
+          // Screen & display (amber)
           TouchTile {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -436,7 +216,46 @@ Item {
             active: root.systemService ? root.systemService.nightlightActive : false
             onTapped: if (root.systemService) root.systemService.toggleNightlight()
           }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "IDLE"
+            stateText: (root.systemService && root.systemService.caffeineActive) ? "Awake" : "Normal"
+            label: "Caffeine"
+            accentRole: "amber"
+            active: root.systemService ? root.systemService.caffeineActive : false
+            onTapped: if (root.systemService) root.systemService.toggleCaffeine()
+          }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "THEME"
+            stateText: "Picker"
+            label: "Theme"
+            accentRole: "amber"
+            onTapped: if (root.systemService) root.systemService.openThemePicker()
+          }
 
+          // Connectivity (green)
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "WIFI"
+            stateText: "Panel"
+            label: "Wi-Fi"
+            accentRole: "green"
+            onTapped: if (root.systemService) root.systemService.openWifiPanel()
+          }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "VPN"
+            stateText: (root.systemService && root.systemService.tailscaleConnected) ? "ON" : "Panel"
+            label: "Tailscale"
+            accentRole: "green"
+            active: root.systemService ? root.systemService.tailscaleConnected : false
+            onTapped: if (root.systemService) root.systemService.toggleTailscale()
+          }
           TouchTile {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -448,68 +267,69 @@ Item {
             onTapped: if (root.systemService) root.systemService.toggleBluetooth()
           }
 
-          TouchTile {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            badge: "MIC"
-            stateText: (root.systemService && root.systemService.micMuted) ? "MUTED" : "LIVE"
-            label: "Mic Mute"
-            accentRole: "urgent"
-            active: root.systemService ? root.systemService.micMuted : false
-            onTapped: if (root.systemService) root.systemService.toggleMicMute()
-          }
-
-          TouchTile {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            badge: "AUDIO"
-            stateText: "Switch"
-            label: "Output Sink"
-            onTapped: if (root.systemService) root.systemService.switchAudioOutput()
-          }
-
-          TouchTile {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            badge: "PULL"
-            stateText: "to WS 9"
-            label: "Pull Window"
-            accentRole: "green"
-            onTapped: if (root.systemService) root.systemService.pullActiveWindowToSurface()
-          }
-
+          // Capture & tools (teal)
           TouchTile {
             Layout.fillWidth: true
             Layout.fillHeight: true
             badge: "SNAP"
             stateText: "Capture"
             label: "Screenshot"
-            accentRole: "amber"
+            accentRole: "teal"
             onTapped: if (root.systemService) root.systemService.runCommand(["/usr/share/omarchy/bin/omarchy-capture-region"])
           }
-
           TouchTile {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            badge: "IDLE"
-            stateText: (root.systemService && root.systemService.caffeineActive) ? "Awake" : "Normal"
-            label: "Caffeine"
-            active: root.systemService ? root.systemService.caffeineActive : false
-            onTapped: if (root.systemService) root.systemService.toggleCaffeine()
+            badge: "REC"
+            stateText: (root.systemService && root.systemService.screenRecording) ? "REC" : "Region"
+            label: "Screen Record"
+            accentRole: "teal"
+            active: root.systemService ? root.systemService.screenRecording : false
+            onTapped: if (root.systemService) root.systemService.toggleScreenRecording()
+          }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "CLIP"
+            stateText: "History"
+            label: "Clipboard"
+            accentRole: "teal"
+            onTapped: if (root.systemService) root.systemService.openClipboardHistory()
           }
 
+          // Power & session (red)
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "PWR"
+            stateText: "Profile"
+            label: "Power Mode"
+            accentRole: "urgent"
+            onTapped: if (root.systemService) root.systemService.openPowerProfiles()
+          }
+          TouchTile {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            badge: "MENU"
+            stateText: "Omarchy"
+            label: "System Menu"
+            accentRole: "urgent"
+            onTapped: if (root.systemService) root.systemService.openOmarchyMenu()
+          }
           TouchTile {
             Layout.fillWidth: true
             Layout.fillHeight: true
             badge: "LOCK"
             stateText: "Session"
             label: "Lock Screen"
+            accentRole: "urgent"
             onTapped: if (root.systemService) root.systemService.lockSession()
           }
         }
 
         TouchSlider {
           Layout.fillWidth: true
+          Layout.preferredHeight: Math.round(Style.space(44) * 0.8)
           label: (root.systemService && root.systemService.audioMuted) ? "Audio Output (MUTED)" : "Master Volume (PipeWire)"
           value: root.systemService ? root.systemService.volumePercent : 65
           valueText: (root.systemService ? root.systemService.volumePercent : 65) + "%"
@@ -521,6 +341,7 @@ Item {
 
         TouchSlider {
           Layout.fillWidth: true
+          Layout.preferredHeight: Math.round(Style.space(44) * 0.8)
           label: "Surface eDP-1 Backlight"
           value: root.systemService ? root.systemService.brightnessPercent : 80
           minimumValue: 5
@@ -531,644 +352,8 @@ Item {
             if (root.systemService) root.systemService.setBrightness(v)
           }
         }
-      }
-    }
 
-    // =========================================================================
-    // COLUMN 3: Agent Hub Overview & Now Playing (cliamp / MPRIS)
-    // =========================================================================
-    Rectangle {
-      Layout.fillHeight: true
-      Layout.fillWidth: true
-      Layout.preferredWidth: 135
-      radius: Math.max(Style.space(10), Style.cornerRadius)
-      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
-      border.width: 1
-      border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
-
-      ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Style.space(12)
-        spacing: Style.space(8)
-
-        // 1. Header Row
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(6)
-
-          Text {
-            text: "AGENT HUB OVERVIEW"
-            color: Color.accent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            font.bold: true
-          }
-
-          Item { Layout.fillWidth: true }
-
-          // Active session badge
-          Rectangle {
-            visible: (root.agentService ? root.agentService.activeAgentCount : 0) > 0
-            height: Style.space(22)
-            width: activeBadgeRow.implicitWidth + Style.space(12)
-            radius: Style.space(4)
-            color: Qt.rgba(0.06, 0.72, 0.51, 0.16)
-            border.width: 1
-            border.color: "#10B981"
-
-            Row {
-              id: activeBadgeRow
-              anchors.centerIn: parent
-              spacing: Style.space(4)
-
-              Rectangle {
-                width: 6
-                height: 6
-                radius: 3
-                color: "#10B981"
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Text {
-                text: (root.agentService ? root.agentService.activeAgentCount : 0) + " Active"
-                color: "#10B981"
-                font.family: Style.font.family
-                font.pixelSize: Math.max(9, Style.font.caption - 1)
-                font.bold: true
-              }
-            }
-          }
-
-          // Open Hub Button
-          Rectangle {
-            height: Style.space(22)
-            width: openHubText.implicitWidth + Style.space(12)
-            radius: Style.space(4)
-            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.14)
-            border.width: 1
-            border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.35)
-
-            Text {
-              id: openHubText
-              anchors.centerIn: parent
-              text: "Open Hub ▸"
-              color: Color.accent
-              font.family: Style.font.family
-              font.pixelSize: Math.max(9, Style.font.caption - 1)
-              font.bold: true
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              onClicked: if (root.agentService) root.agentService.openAgentHub()
-            }
-          }
-        }
-
-        // 2. Scrollable / Flickable Overview Stack
-        Flickable {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          contentWidth: width
-          contentHeight: overviewStack.implicitHeight
-          clip: true
-          boundsBehavior: Flickable.StopAtBounds
-
-          ColumnLayout {
-            id: overviewStack
-            width: parent.width
-            spacing: Style.space(8)
-
-            // Card 1: Today & Cross-Agent Totals
-            Rectangle {
-              Layout.fillWidth: true
-              implicitHeight: totalsCardCol.implicitHeight + Style.space(16)
-              radius: Style.space(8)
-              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.05)
-              border.width: 1
-              border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
-
-              ColumnLayout {
-                id: totalsCardCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: Style.space(8)
-                spacing: Style.space(6)
-
-                // 4 stat blocks in a row
-                RowLayout {
-                  Layout.fillWidth: true
-                  spacing: Style.space(6)
-
-                  // Stat 1: Prompts Today
-                  Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: Style.space(44)
-                    radius: Style.space(6)
-                    color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.05)
-                    Column {
-                      anchors.centerIn: parent
-                      spacing: 1
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.formatNum(root.agentService ? root.agentService.todayPrompts : 0)
-                        color: Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
-                        font.bold: true
-                      }
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "prompts"
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                      }
-                    }
-                  }
-
-                  // Stat 2: Steps Today
-                  Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: Style.space(44)
-                    radius: Style.space(6)
-                    color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.05)
-                    Column {
-                      anchors.centerIn: parent
-                      spacing: 1
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.formatNum(root.agentService ? root.agentService.todaySteps : 0)
-                        color: Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
-                        font.bold: true
-                      }
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "steps"
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                      }
-                    }
-                  }
-
-                  // Stat 3: Tokens Today
-                  Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: Style.space(44)
-                    radius: Style.space(6)
-                    color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.05)
-                    Column {
-                      anchors.centerIn: parent
-                      spacing: 1
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.formatNum(root.agentService ? root.agentService.todayTotalTokens : 0)
-                        color: Color.accent
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
-                        font.bold: true
-                      }
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "tokens"
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                      }
-                    }
-                  }
-
-                  // Stat 4: Active Sessions
-                  Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: Style.space(44)
-                    radius: Style.space(6)
-                    color: (root.agentService && root.agentService.activeAgentCount > 0)
-                      ? Qt.rgba(0.06, 0.72, 0.51, 0.12)
-                      : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.05)
-                    border.width: (root.agentService && root.agentService.activeAgentCount > 0) ? 1 : 0
-                    border.color: "#10B981"
-                    Column {
-                      anchors.centerIn: parent
-                      spacing: 1
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.agentService ? String(root.agentService.activeAgentCount) : "0"
-                        color: (root.agentService && root.agentService.activeAgentCount > 0) ? "#10B981" : Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
-                        font.bold: true
-                      }
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "active"
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                      }
-                    }
-                  }
-                }
-
-                // Per-agent token breakdown row
-                RowLayout {
-                  Layout.fillWidth: true
-                  spacing: Style.space(4)
-
-                  Text {
-                    text: "Claude: " + root.formatNum(root.agentService ? (root.agentService.todayTokensByAgent ? root.agentService.todayTokensByAgent.claude : 0) : 0)
-                    color: "#D97757"
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                    font.bold: true
-                  }
-
-                  Text {
-                    text: "·"
-                    color: Color.muted
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                  }
-
-                  Text {
-                    text: "Antigravity: " + root.formatNum(root.agentService ? (root.agentService.todayTokensByAgent ? root.agentService.todayTokensByAgent.antigravity : 0) : 0)
-                    color: "#38BDF8"
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                    font.bold: true
-                  }
-
-                  Text {
-                    text: "·"
-                    color: Color.muted
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                  }
-
-                  Text {
-                    text: "Codex: " + root.formatNum(root.agentService ? (root.agentService.todayTokensByAgent ? root.agentService.todayTokensByAgent.codex : 0) : 0)
-                    color: "#10B981"
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                    font.bold: true
-                  }
-
-                  Item { Layout.fillWidth: true }
-
-                  Text {
-                    text: "Total: " + root.formatNum(root.agentService ? root.agentService.totalPrompts : 0) + " prompts"
-                    color: Color.muted
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                    horizontalAlignment: Text.AlignRight
-                  }
-                }
-
-                // Prompt Cache Efficiency Pill
-                Rectangle {
-                  Layout.fillWidth: true
-                  implicitHeight: Style.space(22)
-                  radius: Style.space(4)
-                  color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.08)
-                  border.width: 1
-                  border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22)
-
-                  RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: Style.space(6)
-                    anchors.rightMargin: Style.space(6)
-                    spacing: Style.space(4)
-
-                    Text {
-                      text: "⚡ Prompt Cache:"
-                      color: Color.accent
-                      font.family: Style.font.family
-                      font.pixelSize: 9
-                      font.bold: true
-                    }
-
-                    Text {
-                      text: (root.agentService ? Math.round(root.agentService.todayCacheHitRate) : 0) + "% hit rate"
-                      color: Color.foreground
-                      font.family: Style.font.family
-                      font.pixelSize: 9
-                      font.bold: true
-                    }
-
-                    Text {
-                      text: "·"
-                      color: Color.muted
-                      font.family: Style.font.family
-                      font.pixelSize: 9
-                    }
-
-                    Text {
-                      Layout.fillWidth: true
-                      text: "Saved " + root.formatNum(root.agentService ? root.agentService.todayCacheReadTokens : 0) + " cached tokens"
-                      color: Color.muted
-                      font.family: Style.font.family
-                      font.pixelSize: 9
-                      elide: Text.ElideRight
-                    }
-                  }
-                }
-              }
-            }
-
-            // Card 2: Provider Quota & Status Cards (Claude Code, Google Antigravity, OpenAI Codex)
-            Repeater {
-              model: [
-                {
-                  id: "claude",
-                  name: "Claude Code",
-                  color: "#D97757",
-                  data: root.agentService ? root.agentService.claudeOverview : null
-                },
-                {
-                  id: "antigravity",
-                  name: "Google Antigravity",
-                  color: "#38BDF8",
-                  data: root.agentService ? root.agentService.antigravityOverview : null
-                },
-                {
-                  id: "codex",
-                  name: "OpenAI Codex",
-                  color: "#10B981",
-                  data: root.agentService ? root.agentService.codexOverview : null
-                }
-              ]
-
-              delegate: Rectangle {
-                id: providerCard
-                required property var modelData
-                readonly property var overview: modelData.data || ({ model: "", activeCount: 0, state: "ok", message: "", buckets: [] })
-                readonly property var buckets: overview.buckets || []
-
-                Layout.fillWidth: true
-                implicitHeight: provCol.implicitHeight + Style.space(16)
-                radius: Style.space(8)
-                color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.05)
-                border.width: 1
-                border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
-
-                ColumnLayout {
-                  id: provCol
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.top: parent.top
-                  anchors.margins: Style.space(8)
-                  spacing: Style.space(6)
-
-                  // Provider Header Row
-                  RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.space(6)
-
-                    Text {
-                      text: providerCard.modelData.name
-                      color: providerCard.modelData.color
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.body
-                      font.bold: true
-                    }
-
-                    // Model Badge
-                    Rectangle {
-                      visible: Boolean(providerCard.overview.model && providerCard.overview.model.length > 0)
-                      implicitHeight: Style.space(18)
-                      implicitWidth: modelBadgeText.implicitWidth + Style.space(10)
-                      radius: Style.space(4)
-                      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.08)
-                      border.width: 1
-                      border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.15)
-
-                      Text {
-                        id: modelBadgeText
-                        anchors.centerIn: parent
-                        text: providerCard.overview.model || ""
-                        color: Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                        font.bold: true
-                        elide: Text.ElideRight
-                      }
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    // Active session count subtitle
-                    Text {
-                      text: (providerCard.overview.activeCount > 0)
-                        ? ("Active (" + providerCard.overview.activeCount + " running)")
-                        : "Idle"
-                      color: (providerCard.overview.activeCount > 0) ? "#10B981" : Color.muted
-                      font.family: Style.font.family
-                      font.pixelSize: 8
-                      font.bold: providerCard.overview.activeCount > 0
-                    }
-                  }
-
-                  // State message if not ok
-                  Rectangle {
-                    visible: Boolean(providerCard.overview.state !== "ok" && providerCard.overview.message && providerCard.overview.message.length > 0)
-                    Layout.fillWidth: true
-                    implicitHeight: Style.space(24)
-                    radius: Style.space(4)
-                    color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.15)
-                    border.width: 1
-                    border.color: Color.urgent
-
-                    Text {
-                      anchors.centerIn: parent
-                      text: providerCard.overview.message || ""
-                      color: Color.urgent
-                      font.family: Style.font.family
-                      font.pixelSize: 9
-                    }
-                  }
-
-                  // Notice when no buckets
-                  Text {
-                    visible: providerCard.buckets.length === 0 && providerCard.overview.state === "ok"
-                    text: "No active quota limits configured"
-                    color: Color.muted
-                    font.family: Style.font.family
-                    font.pixelSize: 9
-                  }
-
-                  // Quota Buckets
-                  Repeater {
-                    model: providerCard.buckets
-                    delegate: ColumnLayout {
-                      required property var modelData
-                      Layout.fillWidth: true
-                      spacing: 2
-
-                      // Bucket row 1: Label, burnRate, remainingPercent
-                      RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Style.space(4)
-
-                        Text {
-                          Layout.fillWidth: true
-                          text: modelData.label || modelData.name || "Limit"
-                          color: Color.foreground
-                          font.family: Style.font.family
-                          font.pixelSize: 9
-                          font.bold: true
-                          elide: Text.ElideRight
-                        }
-
-                        Text {
-                          visible: Boolean(modelData.burnRateText && modelData.burnRateText.length > 0)
-                          text: "🔥 " + modelData.burnRateText
-                          color: "#e0af68"
-                          font.family: Style.font.family
-                          font.pixelSize: 8
-                          font.bold: true
-                        }
-
-                        Text {
-                          text: modelData.remainingPercent + "% left"
-                          color: modelData.remainingPercent <= 10 ? Color.urgent : (modelData.remainingPercent <= 25 ? "#e0af68" : Color.foreground)
-                          font.family: Style.font.family
-                          font.pixelSize: 9
-                          font.bold: true
-                        }
-                      }
-
-                      // Bucket row 2: Progress meter with pace tick marker
-                      Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Style.space(8)
-
-                        Rectangle {
-                          anchors.left: parent.left
-                          anchors.right: parent.right
-                          anchors.verticalCenter: parent.verticalCenter
-                          height: Style.space(4)
-                          radius: Style.space(2)
-                          color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
-                          clip: true
-
-                          Rectangle {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: parent.width * Math.max(0.0, Math.min(1.0, (modelData.remainingPercent || 0) / 100.0))
-                            radius: Style.space(2)
-                            color: modelData.remainingPercent <= 10 ? Color.urgent : (modelData.color || providerCard.modelData.color || Color.accent)
-                          }
-                        }
-
-                        // Pace tick marker
-                        Rectangle {
-                          visible: modelData.paceMarker !== null && modelData.paceMarker !== undefined
-                          width: 2
-                          height: Style.space(8)
-                          radius: 1
-                          color: Color.foreground
-                          anchors.verticalCenter: parent.verticalCenter
-                          x: Math.max(0, Math.min(parent.width - 2, parent.width * ((modelData.paceMarker || 0) > 1.0 ? ((modelData.paceMarker || 0) / 100.0) : (modelData.paceMarker || 0))))
-                        }
-                      }
-
-                      // Bucket row 3: Sub-row with paceText and resetTime
-                      RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Style.space(4)
-
-                        Text {
-                          Layout.fillWidth: true
-                          text: modelData.paceText || ""
-                          color: Color.muted
-                          font.family: Style.font.family
-                          font.pixelSize: 8
-                          elide: Text.ElideRight
-                        }
-
-                        Text {
-                          visible: Boolean(modelData.resetTime && modelData.resetTime.length > 0)
-                          text: modelData.resetTime || ""
-                          color: Color.muted
-                          font.family: Style.font.family
-                          font.pixelSize: 8
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
-            // Optional Top Tool Usage Card
-            Rectangle {
-              visible: Boolean(root.agentService && root.agentService.topTools && root.agentService.topTools.length > 0)
-              Layout.fillWidth: true
-              implicitHeight: toolCol.implicitHeight + Style.space(14)
-              radius: Style.space(8)
-              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
-              border.width: 1
-              border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
-
-              ColumnLayout {
-                id: toolCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: Style.space(8)
-                spacing: Style.space(4)
-
-                Text {
-                  text: "TOP TOOL USAGE"
-                  color: Color.muted
-                  font.family: Style.font.family
-                  font.pixelSize: 8
-                  font.bold: true
-                }
-
-                GridLayout {
-                  Layout.fillWidth: true
-                  columns: 2
-                  columnSpacing: Style.space(6)
-                  rowSpacing: 2
-
-                  Repeater {
-                    model: (root.agentService && root.agentService.topTools) ? root.agentService.topTools : []
-                    delegate: RowLayout {
-                      required property var modelData
-                      Layout.fillWidth: true
-                      spacing: Style.space(4)
-
-                      Text {
-                        Layout.fillWidth: true
-                        text: modelData.name || ""
-                        color: Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                        elide: Text.ElideRight
-                      }
-
-                      Text {
-                        text: root.formatNum(modelData.count)
-                        color: Color.accent
-                        font.family: Style.font.family
-                        font.pixelSize: 8
-                        font.bold: true
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        // 3. Compact Now Playing (cliamp / MPRIS) Deck
+        // Compact Now Playing (cliamp / MPRIS) Deck
         Rectangle {
           Layout.fillWidth: true
           implicitHeight: nowPlayingCol.implicitHeight + Style.space(16)
@@ -1221,7 +406,7 @@ Item {
                   }
                   color: Color.accent
                   font.family: Style.font.family
-                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.pixelSize: Style.font.caption
                   font.bold: true
                 }
               }
@@ -1243,7 +428,7 @@ Item {
               visible: Boolean(root.systemService && root.systemService.mediaArtist && root.systemService.mediaArtist.length > 0)
               Layout.fillWidth: true
               text: root.systemService ? (root.systemService.mediaArtist || "") : ""
-              color: Color.muted
+              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               elide: Text.ElideRight
@@ -1288,16 +473,16 @@ Item {
                     var posSec = dur * Math.max(0.0, Math.min(1.0, p))
                     return root.formatTimeSec(posSec)
                   }
-                  color: Color.muted
+                  color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
                   font.family: Style.font.family
-                  font.pixelSize: 8
+                  font.pixelSize: Style.font.caption
                 }
                 Item { Layout.fillWidth: true }
                 Text {
                   text: root.formatTimeSec((root.systemService && root.systemService.mediaDurationSec) || 0)
-                  color: Color.muted
+                  color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
                   font.family: Style.font.family
-                  font.pixelSize: 8
+                  font.pixelSize: Style.font.caption
                 }
               }
             }
@@ -1315,7 +500,8 @@ Item {
                 ]
                 delegate: Rectangle {
                   Layout.fillWidth: true
-                  height: Style.space(32)
+                  // Same height as the volume and backlight sliders above.
+                  Layout.preferredHeight: Math.round(Style.space(44) * 0.8)
                   radius: Style.space(6)
                   color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.85)
                   border.width: 1
@@ -1337,6 +523,416 @@ Item {
                       if (modelData.act === "prev") root.systemService.mediaPrev()
                       else if (modelData.act === "toggle") root.systemService.mediaPlayPause()
                       else if (modelData.act === "next") root.systemService.mediaNext()
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // COLUMN 3: Agent Hub Overview
+    // =========================================================================
+    Rectangle {
+      Layout.fillHeight: true
+      Layout.preferredWidth: root.columnWidth
+      radius: Math.max(Style.space(10), Style.cornerRadius)
+      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
+      border.width: 1
+      border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
+
+      ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Style.space(12)
+        spacing: Style.space(8)
+
+        // 1. Header Row
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+
+          Text {
+            text: "AGENT HUB OVERVIEW"
+            color: Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+
+          Item { Layout.fillWidth: true }
+
+          // Active session badge
+          Rectangle {
+            visible: (root.agentService ? root.agentService.activeAgentCount : 0) > 0
+            height: Style.space(22)
+            width: activeBadgeRow.implicitWidth + Style.space(12)
+            radius: Style.space(4)
+            color: Qt.rgba(0.06, 0.72, 0.51, 0.16)
+            border.width: 1
+            border.color: "#10B981"
+
+            Row {
+              id: activeBadgeRow
+              anchors.centerIn: parent
+              spacing: Style.space(4)
+
+              Rectangle {
+                width: 6
+                height: 6
+                radius: 3
+                color: "#10B981"
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Text {
+                text: (root.agentService ? root.agentService.activeAgentCount : 0) + " Active"
+                color: "#10B981"
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+            }
+          }
+
+          // Open Hub Button
+          Rectangle {
+            height: Style.space(22)
+            width: openHubText.implicitWidth + Style.space(12)
+            radius: Style.space(4)
+            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.14)
+            border.width: 1
+            border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.35)
+
+            Text {
+              id: openHubText
+              anchors.centerIn: parent
+              text: "Open Hub ▸"
+              color: Color.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              onClicked: if (root.agentService) root.agentService.openAgentHub()
+            }
+          }
+        }
+
+        // 2. Scrollable / Flickable Overview Stack
+        Flickable {
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          contentWidth: width
+          contentHeight: overviewStack.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          ColumnLayout {
+            id: overviewStack
+            width: parent.width
+            spacing: Style.space(8)
+
+            Repeater {
+              model: [
+                {
+                  id: "claude",
+                  title: "Claude Code",
+                  titleColor: "#D97757",
+                  icon: "../../assets/claude.svg",
+                  defaultModel: "Claude",
+                  overview: root.agentService ? root.agentService.claudeOverview : null
+                },
+                {
+                  id: "antigravity",
+                  title: "Google Antigravity",
+                  titleColor: "#38BDF8",
+                  icon: "../../assets/antigravity.svg",
+                  defaultModel: "Gemini",
+                  overview: root.agentService ? root.agentService.antigravityOverview : null
+                },
+                {
+                  id: "codex",
+                  title: "OpenAI Codex",
+                  titleColor: "#10A37F",
+                  icon: "../../assets/codex.svg",
+                  defaultModel: "Codex",
+                  overview: root.agentService ? root.agentService.codexOverview : null
+                }
+              ]
+
+              delegate: Rectangle {
+                id: providerCard
+                required property var modelData
+                readonly property var overview: modelData.overview || ({ model: modelData.defaultModel, activeCount: 0, state: "ok", message: "", quotaGroups: [] })
+                readonly property var quotaGroups: overview.quotaGroups || []
+                readonly property color titleColor: modelData.titleColor
+
+                Layout.fillWidth: true
+                implicitHeight: cardCol.implicitHeight + 20
+                radius: Style.cornerRadius
+                color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
+                border.width: 1
+                border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.08)
+
+                ColumnLayout {
+                  id: cardCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: 10
+                  spacing: 6
+
+                  // Header Row
+                  RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 18
+                    spacing: 6
+
+                    Item {
+                      width: 14
+                      height: 14
+                      Layout.preferredWidth: 14
+                      Layout.preferredHeight: 14
+                      Layout.alignment: Qt.AlignVCenter
+
+                      Image {
+                        id: sectionIconImage
+                        anchors.fill: parent
+                        source: Qt.resolvedUrl(providerCard.modelData.icon)
+                        sourceSize.width: 28
+                        sourceSize.height: 28
+                        fillMode: Image.PreserveAspectFit
+                        visible: false
+                        layer.enabled: true
+                      }
+
+                      MultiEffect {
+                        anchors.fill: sectionIconImage
+                        source: sectionIconImage
+                        colorization: 1.0
+                        colorizationColor: providerCard.titleColor
+                      }
+                    }
+
+                    Text {
+                      text: providerCard.modelData.title
+                      color: providerCard.titleColor
+                      font.family: Style.font.family
+                      font.pixelSize: 11
+                      font.bold: true
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                      Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    Rectangle {
+                      visible: Boolean(providerCard.overview.model && providerCard.overview.model.length > 0)
+                      radius: 3
+                      implicitHeight: 18
+                      implicitWidth: badgeLabel.implicitWidth + 10
+                      color: Qt.rgba(providerCard.titleColor.r, providerCard.titleColor.g, providerCard.titleColor.b, 0.15)
+                      border.color: Qt.rgba(providerCard.titleColor.r, providerCard.titleColor.g, providerCard.titleColor.b, 0.35)
+                      border.width: 1
+                      Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+
+                      Text {
+                        id: badgeLabel
+                        anchors.centerIn: parent
+                        text: providerCard.overview.model || ""
+                        color: providerCard.titleColor
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+                    }
+                  }
+
+                  // Subtitle Text directly under the Header Row
+                  Text {
+                    Layout.fillWidth: true
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+                    elide: Text.ElideRight
+                    text: {
+                      var act = providerCard.overview.activeCount || 0
+                      if (providerCard.modelData.id === "claude") {
+                        return act > 0 ? ("Active (" + act + " session" + (act > 1 ? "s" : "") + " running) • Anthropic Claude Code") : "Anthropic Claude Code CLI"
+                      } else if (providerCard.modelData.id === "antigravity") {
+                        return act > 0 ? ("Active (" + act + " session" + (act > 1 ? "s" : "") + " running) • Google Antigravity") : "Google Antigravity Agentic Assistant"
+                      } else {
+                        return act > 0 ? ("Active (" + act + " session" + (act > 1 ? "s" : "") + " running) • OpenAI Codex") : "OpenAI Codex CLI"
+                      }
+                    }
+                  }
+
+                  // Quota Status Notice if state is not ok
+                  Rectangle {
+                    visible: Boolean(providerCard.overview.state && providerCard.overview.state !== "ok" && providerCard.overview.message && providerCard.overview.message.length > 0)
+                    Layout.fillWidth: true
+                    implicitHeight: 24
+                    radius: 4
+                    color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.15)
+                    border.width: 1
+                    border.color: Color.urgent
+
+                    Text {
+                      anchors.centerIn: parent
+                      text: providerCard.overview.message || ""
+                      color: Color.urgent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  // Quota Groups Body
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                      visible: providerCard.quotaGroups.length > 0
+                      text: "Quota Limits & Reset Forecasting"
+                      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+
+                    Text {
+                      visible: providerCard.quotaGroups.length === 0 && (!providerCard.overview.state || providerCard.overview.state === "ok")
+                      text: "No active quota limits configured"
+                      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Repeater {
+                      model: providerCard.quotaGroups
+                      delegate: ColumnLayout {
+                        id: groupCol
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 3
+
+                        Text {
+                          visible: Boolean(groupCol.modelData.name && groupCol.modelData.name.length > 0)
+                          text: groupCol.modelData.name || ""
+                          color: groupCol.modelData.color || providerCard.titleColor
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                        }
+
+                        Repeater {
+                          model: groupCol.modelData.buckets || []
+                          delegate: ColumnLayout {
+                            id: bucketCol
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            // Bucket Row 1
+                            RowLayout {
+                              Layout.fillWidth: true
+                              spacing: 4
+
+                              Text {
+                                text: bucketCol.modelData.label || bucketCol.modelData.name || "Limit"
+                                color: Color.foreground
+                                font.family: Style.font.family
+                                font.pixelSize: 10
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                elide: Text.ElideRight
+                              }
+
+                              Text {
+                                visible: Boolean(bucketCol.modelData.burnRateText && bucketCol.modelData.burnRateText.length > 0)
+                                text: "🔥 " + bucketCol.modelData.burnRateText
+                                color: bucketCol.modelData.paceSeverity === "critical" ? Color.urgent : (bucketCol.modelData.paceSeverity === "warning" ? Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.75) : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72))
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption
+                                font.bold: true
+                                Layout.alignment: Qt.AlignVCenter
+                              }
+
+                              Text {
+                                text: bucketCol.modelData.remainingPercent + "% left"
+                                color: bucketCol.modelData.remainingPercent <= 25 ? Color.urgent : Color.foreground
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption
+                                font.bold: true
+                                Layout.alignment: Qt.AlignVCenter
+                              }
+                            }
+
+                            // Bucket Row 2
+                            Item {
+                              Layout.fillWidth: true
+                              Layout.preferredHeight: 9
+
+                              Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: 5
+                                radius: 2
+                                color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.24)
+                                clip: true
+
+                                Rectangle {
+                                  anchors.left: parent.left
+                                  anchors.top: parent.top
+                                  anchors.bottom: parent.bottom
+                                  width: parent.width * Math.max(0.0, Math.min(1.0, (bucketCol.modelData.remainingPercent || 0) / 100.0))
+                                  radius: 2
+                                  color: bucketCol.modelData.remainingPercent <= 25 ? Color.urgent : (bucketCol.modelData.color || providerCard.titleColor)
+                                }
+                              }
+
+                              Rectangle {
+                                visible: bucketCol.modelData.paceMarker !== undefined && bucketCol.modelData.paceMarker !== null
+                                width: 2
+                                height: 9
+                                radius: 1
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: Math.max(0, Math.min(parent.width - width, parent.width * (1.0 - Number(bucketCol.modelData.paceMarker || 0)) - width / 2))
+                                color: bucketCol.modelData.paceAhead ? Color.urgent : Color.foreground
+                                opacity: 0.9
+                              }
+                            }
+
+                            // Bucket Row 3
+                            RowLayout {
+                              Layout.fillWidth: true
+                              spacing: 4
+
+                              Text {
+                                text: bucketCol.modelData.paceText || bucketCol.modelData.forecastText || ""
+                                color: bucketCol.modelData.paceText ? (bucketCol.modelData.paceSeverity === "critical" ? Color.urgent : (bucketCol.modelData.paceSeverity === "warning" ? Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.75) : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72))) : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                              }
+
+                              Text {
+                                visible: Boolean(bucketCol.modelData.resetText && bucketCol.modelData.resetText.length > 0)
+                                text: bucketCol.modelData.resetText || ""
+                                color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 }

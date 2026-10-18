@@ -23,19 +23,29 @@ class TestPluginStructure(unittest.TestCase):
         # 1. id == "boeycorp.surface-panel"
         self.assertEqual(manifest.get("id"), "boeycorp.surface-panel")
 
-        # 2. defaultMode == "workspace"
-        default_mode = manifest.get("defaultMode")
-        if default_mode is None:
-            default_mode = manifest.get("barWidget", {}).get("defaults", {}).get("defaultMode")
-        self.assertEqual(default_mode, "workspace")
+        # 2. Descriptions describe a regular touch app (no full-screen or overlay mode)
+        desc = manifest.get("description", "").lower()
+        bar_desc = manifest.get("barWidget", {}).get("description", "").lower()
+        self.assertNotIn("full-screen", desc)
+        self.assertNotIn("fullscreen", desc)
+        self.assertNotIn("overlay", bar_desc)
 
-        # 3. targetWorkspace == 10
+        # 3. defaultMode and showNextEventInBar removed from defaults and schema
+        bar_defaults = manifest.get("barWidget", {}).get("defaults", {})
+        self.assertNotIn("defaultMode", bar_defaults)
+        self.assertNotIn("showNextEventInBar", bar_defaults)
+
+        schema_keys = [item.get("key") for item in manifest.get("barWidget", {}).get("schema", [])]
+        self.assertNotIn("defaultMode", schema_keys)
+        self.assertNotIn("showNextEventInBar", schema_keys)
+
+        # 4. targetWorkspace == 10
         target_ws = manifest.get("targetWorkspace")
         if target_ws is None:
             target_ws = manifest.get("barWidget", {}).get("defaults", {}).get("targetWorkspace")
         self.assertEqual(target_ws, 10)
 
-        # 4. Valid relative entry points that exist on disk
+        # 5. Valid relative entry points that exist on disk
         entry_points = manifest.get("entryPoints")
         self.assertIsInstance(entry_points, dict, "entryPoints must be a dictionary")
         self.assertGreater(len(entry_points), 0, "entryPoints must not be empty")
@@ -81,7 +91,7 @@ class TestPluginStructure(unittest.TestCase):
             )
 
     def test_hyprland_rule_configuration(self) -> None:
-        """Validate config/surface-panel.lua contains the workspace 10 and monitor eDP-1 rule."""
+        """Validate config/surface-panel.lua contains regular app window rules (no forced fullscreen)."""
         lua_path = os.path.join(PROJECT_ROOT, "config", "surface-panel.lua")
         self.assertTrue(os.path.isfile(lua_path), f"surface-panel.lua missing at {lua_path}")
 
@@ -97,6 +107,21 @@ class TestPluginStructure(unittest.TestCase):
             'monitor = "eDP-1"',
             content,
             "surface-panel.lua must contain 'monitor = \"eDP-1\"'",
+        )
+        self.assertNotIn(
+            "fullscreen = true",
+            content,
+            "surface-panel.lua must not contain 'fullscreen = true'",
+        )
+        self.assertNotIn(
+            "decorate = false",
+            content,
+            "surface-panel.lua must not contain 'decorate = false'",
+        )
+        self.assertNotIn(
+            "rounding = 0",
+            content,
+            "surface-panel.lua must not contain 'rounding = 0'",
         )
 
     def test_qml_balanced_braces(self) -> None:

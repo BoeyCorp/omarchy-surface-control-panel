@@ -16,7 +16,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full feature specification and archit
   - Syncs Microsoft 365 published `.ics` calendar feeds (`RRULE` recurrence expansion, local cache, and automatic **Microsoft Teams meeting URL extraction** with one-tap launch into `omateams`).
   - Includes a full interactive month calendar view, one-tap quick reminder creation, and a Pomodoro deep-work timer.
 - **Touch Quick-Actions & Macro Deck**:
-  - `64px+` tactile toggles for Tailscale, Nightlight (`hyprsunset`), Bluetooth, Mic Mute, Audio Output Sink switch, Pull Window to Surface, Screenshot, Caffeine, and Lock.
+  - A 3 × 5 grid of colour-coded touch tiles, one row per group: audio (Audio Mute, Mic Mute, Change Output), screen (Nightlight, Caffeine, Theme), connectivity (Wi-Fi, Tailscale, Bluetooth), capture & tools (Screenshot, Screen Record, Clipboard), and power & session (Power Mode, System Menu, Lock Screen).
   - Full-width touch sliders for PipeWire master volume and Surface `eDP-1` backlight.
   - Customizable 4×3 StreamDeck-style macro pad (`~/.config/omarchy/surface-panel/deck.json`).
 - **Surface Hardware Studio**:

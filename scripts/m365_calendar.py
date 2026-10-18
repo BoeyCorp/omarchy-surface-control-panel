@@ -325,6 +325,40 @@ def normalize_m365_rest_item(
         if isinstance(email_addr, dict):
             organizer = str(email_addr.get("Name") or email_addr.get("name") or email_addr.get("Address") or email_addr.get("address") or "")
 
+    organizer_email = ""
+    if isinstance(org_obj, dict):
+        email_addr = org_obj.get("EmailAddress") or org_obj.get("emailAddress")
+        if isinstance(email_addr, dict):
+            organizer_email = str(email_addr.get("Address") or email_addr.get("address") or "")
+
+    attendees: list[dict[str, str]] = []
+    for att in item.get("Attendees") or item.get("attendees") or []:
+        if not isinstance(att, dict):
+            continue
+        addr = att.get("EmailAddress") or att.get("emailAddress") or {}
+        status = att.get("Status") or att.get("status") or {}
+        attendees.append({
+            "name": str(addr.get("Name") or addr.get("name") or addr.get("Address") or addr.get("address") or ""),
+            "email": str(addr.get("Address") or addr.get("address") or ""),
+            "type": str(att.get("Type") or att.get("type") or ""),
+            "response": str(status.get("Response") or status.get("response") or "") if isinstance(status, dict) else "",
+        })
+
+    raw_body = item.get("Body") or item.get("body") or {}
+    body_text = str(raw_body.get("Content") or raw_body.get("content") or "") if isinstance(raw_body, dict) else ""
+    response_obj = item.get("ResponseStatus") or item.get("responseStatus") or {}
+    event_type = str(item.get("Type") or item.get("type") or "")
+    details = {
+        "body": body_text or body_preview,
+        "organizerEmail": organizer_email,
+        "attendees": attendees,
+        "categories": [str(c) for c in (item.get("Categories") or item.get("categories") or [])],
+        "importance": str(item.get("Importance") or item.get("importance") or ""),
+        "response": str(response_obj.get("Response") or response_obj.get("response") or "") if isinstance(response_obj, dict) else "",
+        "isCancelled": bool(item.get("IsCancelled") or item.get("isCancelled") or False),
+        "isRecurring": event_type.lower() in ("occurrence", "exception", "seriesmaster"),
+    }
+
     return format_event_dict(
         uid=uid or f"m365-{int(start_dt.timestamp())}",
         title=title,
@@ -336,6 +370,9 @@ def normalize_m365_rest_item(
         source="m365",
         is_all_day=is_all_day,
         organizer=organizer,
+        web_link=str(item.get("WebLink") or item.get("webLink") or ""),
+        description=body_preview,
+        details=details,
     )
 
 
@@ -359,7 +396,10 @@ def fetch_omaoutlook_m365_events(
 
     start_iso = window_start.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     end_iso = window_end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    select_cols = "Id,Subject,Start,End,IsAllDay,Location,OnlineMeetingUrl,WebLink,BodyPreview,ShowAs,Organizer"
+    select_cols = (
+        "Id,Subject,Start,End,IsAllDay,Location,OnlineMeetingUrl,WebLink,BodyPreview,ShowAs,Organizer,"
+        "Body,Attendees,Categories,Importance,ResponseStatus,IsCancelled,Type"
+    )
 
     urls = [
         f"https://outlook.office.com/api/v2.0/me/calendarview?startDateTime={start_iso}&endDateTime={end_iso}&$top=100&$select={select_cols}",
@@ -377,7 +417,7 @@ def fetch_omaoutlook_m365_events(
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/json",
-                    "Prefer": 'outlook.timezone="UTC"',
+                    "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="text"',
                 },
             )
             with urllib.request.urlopen(req, timeout=6) as resp:
@@ -718,9 +758,38 @@ def build_event_from_props(
                 source="m365",
                 is_all_day=is_all_day,
                 organizer=organizer,
+                description=description,
             )
         )
     return results
+
+
+def format_clock(value: dt.datetime) -> str:
+    """12-hour clock without a leading zero, e.g. "9:05 AM"."""
+    return value.strftime("%I:%M %p").lstrip("0")
+
+
+def clean_body(text: str, limit: int = 6000) -> str:
+    """Full event body for the details popup: normalized line breaks, no runs of blank lines."""
+    body = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    body = re.sub(r"[ \t]+\n", "\n", body)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if len(body) > limit:
+        body = body[: limit - 1].rstrip() + "\u2026"
+    return body
+
+
+def summarize_description(text: str, limit: int = 240) -> str:
+    """Collapse an event body into a short single-paragraph preview.
+
+    Teams invites append a long block of join instructions after a row of
+    underscores; drop it so the preview shows what the organizer wrote.
+    """
+    body = re.split(r"_{8,}", str(text or ""), maxsplit=1)[0]
+    body = re.sub(r"\s+", " ", body).strip()
+    if len(body) > limit:
+        body = body[: limit - 1].rstrip() + "\u2026"
+    return body
 
 
 def format_event_dict(
@@ -734,14 +803,18 @@ def format_event_dict(
     source: str = "m365",
     is_all_day: bool = False,
     organizer: str = "",
+    web_link: str = "",
+    description: str = "",
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    extra = details or {}
     return {
         "id": uid,
         "title": title,
         "startMs": int(start_dt.timestamp() * 1000),
         "endMs": int(end_dt.timestamp() * 1000),
-        "startText": "All Day" if is_all_day else start_dt.strftime("%H:%M"),
-        "endText": "All Day" if is_all_day else end_dt.strftime("%H:%M"),
+        "startText": "All Day" if is_all_day else format_clock(start_dt),
+        "endText": "All Day" if is_all_day else format_clock(end_dt),
         "dateKey": start_dt.strftime("%Y-%m-%d"),
         "location": location,
         "teamsUrl": teams_url,
@@ -750,6 +823,17 @@ def format_event_dict(
         "source": source,
         "isAllDay": is_all_day,
         "organizer": organizer,
+        "webLink": web_link,
+        "description": summarize_description(description),
+        # Full details for the event popup.
+        "body": clean_body(extra.get("body", description)),
+        "organizerEmail": str(extra.get("organizerEmail") or ""),
+        "attendees": list(extra.get("attendees") or []),
+        "categories": list(extra.get("categories") or []),
+        "importance": str(extra.get("importance") or ""),
+        "response": str(extra.get("response") or ""),
+        "isCancelled": bool(extra.get("isCancelled", False)),
+        "isRecurring": bool(extra.get("isRecurring", False)),
     }
 
 
@@ -936,7 +1020,6 @@ def load_omaoutlook_calendar(
                 or item.get("joinUrl")
                 or item.get("onlineMeetingUrl")
                 or (item.get("onlineMeeting", {}).get("joinUrl") if isinstance(item.get("onlineMeeting"), dict) else "")
-                or item.get("webLink")
                 or ""
             )
             if not teams_url:
@@ -961,6 +1044,8 @@ def load_omaoutlook_calendar(
                     source="omaoutlook",
                     is_all_day=is_all_day,
                     organizer=organizer,
+                    web_link=str(item.get("webLink") or item.get("WebLink") or ""),
+                    description=str(item.get("bodyPreview") or item.get("description") or ""),
                 )
             )
         except Exception:
@@ -1069,12 +1154,14 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
             seen_keys.add(ekey)
             events.append(ev)
 
-    if ics_text:
-        add_unique(parse_ics_events(ics_text, window_start, window_end))
-
+    # Live M365 events go first so they win de-duplication: unlike the ICS
+    # feed, they carry the WebLink that opens the item in Outlook.
     m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
     if m365_events:
         add_unique(m365_events)
+
+    if ics_text:
+        add_unique(parse_ics_events(ics_text, window_start, window_end))
     if m365_state and sync_state == "unconfigured":
         sync_state = m365_state
 
