@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "all",
+      "label": "All Shortcuts"
+    },
+    {
+      "id": "workspace",
+      "label": "Workspaces & Windows"
+    },
+    {
+      "id": "m365",
+      "label": "Microsoft 365"
+    },
+    {
+      "id": "capture",
+      "label": "Capture & Tools"
+    }
+  ],
+  "tiles": [
+    {
+      "id": "ws-1",
+      "category": "workspace",
+      "badge": "WS 1",
+      "state": "Ultrawide",
+      "label": "Code & Primary",
+      "accent": "accent",
+      "command": ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"1\" })"]
+    },
+    {
+      "id": "ws-2",
+      "category": "workspace",
+      "badge": "WS 2",
+      "state": "Ultrawide",
+      "label": "Web & Docs",
+      "accent": "accent",
+      "command": ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"2\" })"]
+    },
+    {
+      "id": "ws-3",
+      "category": "workspace",
+      "badge": "WS 3",
+      "state": "Ultrawide",
+      "label": "Comms & Mail",
+      "accent": "accent",
+      "command": ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"3\" })"]
+    },
+    {
+      "id": "pull-to-surface",
+      "category": "workspace",
+      "badge": "PULL",
+      "state": "to WS 9",
+      "label": "Pull Window Here",
+      "accent": "green",
+      "command": ["hyprctl", "dispatch", "hl.dsp.window.move({ workspace = \"9\" })"]
+    },
+    {
+      "id": "m365-inbox",
+      "category": "m365",
+      "badge": "M365",
+      "state": "Outlook",
+      "label": "Open Mail Inbox",
+      "accent": "accent",
+      "action": "outlook-show"
+    },
+    {
+      "id": "m365-calendar",
+      "category": "m365",
+      "badge": "CAL",
+      "state": "Outlook",
+      "label": "Outlook Calendar",
+      "accent": "accent",
+      "action": "outlook-calendar"
+    },
+    {
+      "id": "m365-compose",
+      "category": "m365",
+      "badge": "NEW",
+      "state": "mailto:",
+      "label": "Compose Email",
+      "accent": "green",
+      "action": "outlook-compose"
+    },
+    {
+      "id": "m365-teams",
+      "category": "m365",
+      "badge": "TEAMS",
+      "state": "Omateams",
+      "label": "Open MS Teams",
+      "accent": "accent",
+      "action": "teams-toggle"
+    },
+    {
+      "id": "capture-region",
+      "category": "capture",
+      "badge": "SNAP",
+      "state": "Region",
+      "label": "Screenshot Region",
+      "accent": "amber",
+      "command": ["/usr/share/omarchy/bin/omarchy-capture-region"]
+    },
+    {
+      "id": "capture-ocr",
+      "category": "capture",
+      "badge": "OCR",
+      "state": "Text",
+      "label": "Capture Text (OCR)",
+      "accent": "amber",
+      "command": ["/usr/share/omarchy/bin/omarchy-capture-text"]
+    },
+    {
+      "id": "capture-qr",
+      "category": "capture",
+      "badge": "QR",
+      "state": "Scan",
+      "label": "Scan QR Code",
+      "accent": "amber",
+      "command": ["/usr/share/omarchy/bin/omarchy-capture-qr"]
+    },
+    {
+      "id": "omarchy-menu",
+      "category": "capture",
+      "badge": "MENU",
+      "state": "Shell",
+      "label": "Omarchy Menu",
+      "accent": "accent",
+      "command": ["/usr/share/omarchy/bin/omarchy-menu"]
+    }
+  ]
+}

@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""Comprehensive unit tests for the Microsoft 365 ICS / Omaoutlook calendar engine and CalendarModel."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from scripts.m365_calendar import (
+    add_local_event,
+    delete_local_event,
+    extract_meeting_url,
+    load_local_events,
+    load_omaoutlook_calendar,
+    normalize_m365_rest_item,
+    parse_ics_events,
+    parse_organizer,
+    paste_ics_from_clipboard,
+    snappy_decompress,
+    unfold_ics_lines,
+)
+
+
+SAMPLE_M365_ICS = """BEGIN:VCALENDAR
+METHOD:PUBLISH
+PRODID:Microsoft Exchange Server 2010
+VERSION:2.0
+BEGIN:VEVENT
+UID:040000008200E00074C5B7101A82E008-001
+SUMMARY:Architecture Sync & Q4 Planning
+DTSTART:20261018T040000Z
+DTEND:20261018T044500Z
+LOCATION:Microsoft Teams Meeting
+DESCRIPTION:Join the call at https://teams.microsoft.com/l/meetup-join/19%3
+ ameeting_abc123%40thread.v2/0?context=%7b%22Tid%22%3a%22111%22%7d
+X-MICROSOFT-CDO-BUSYSTATUS:BUSY
+END:VEVENT
+BEGIN:VEVENT
+UID:040000008200E00074C5B7101A82E008-002
+SUMMARY:Daily Standup
+DTSTART:20261018T020000Z
+DTEND:20261018T021500Z
+RRULE:FREQ=DAILY;UNTIL=20261020T235959Z
+X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+class TestM365Calendar(unittest.TestCase):
+    def test_unfold_ics_lines_joins_continuation(self) -> None:
+        lines = unfold_ics_lines(SAMPLE_M365_ICS)
+        desc_lines = [line for line in lines if line.startswith("DESCRIPTION:")]
+        self.assertEqual(len(desc_lines), 1)
+        self.assertIn("19%3ameeting_abc123", desc_lines[0])
+
+    def test_parse_ics_events_extracts_teams_url_and_recurrence(self) -> None:
+        tz = dt.timezone(dt.timedelta(hours=8))
+        start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+        end = dt.datetime(2026, 10, 21, 23, 59, tzinfo=tz)
+        events = parse_ics_events(SAMPLE_M365_ICS, start, end)
+
+        # 1 single event + 3 daily standup occurrences (Oct 18, 19, 20)
+        self.assertEqual(len(events), 4)
+        arch_events = [e for e in events if "Architecture Sync" in e["title"]]
+        self.assertEqual(len(arch_events), 1)
+        self.assertTrue(
+            arch_events[0]["teamsUrl"].startswith(
+                "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc123"
+            )
+        )
+        self.assertEqual(arch_events[0]["startText"], "12:00")
+        self.assertEqual(arch_events[0]["endText"], "12:45")
+        self.assertEqual(arch_events[0]["dateKey"], "2026-10-18")
+        self.assertEqual(arch_events[0]["status"], "BUSY")
+        self.assertFalse(arch_events[0]["isAllDay"])
+
+    def test_rrule_byday_weekly_recurrence(self) -> None:
+        # Oct 19 2026 is Monday
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:byday-test-001
+SUMMARY:Weekly Triage
+DTSTART:20261019T090000Z
+DTEND:20261019T093000Z
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20261025T235959Z
+END:VEVENT
+END:VCALENDAR
+"""
+        tz = dt.timezone.utc
+        start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+        end = dt.datetime(2026, 10, 26, 23, 59, tzinfo=tz)
+        events = parse_ics_events(ics, start, end)
+
+        # Oct 19 (Mon), Oct 21 (Wed), Oct 23 (Fri)
+        self.assertEqual(len(events), 3)
+        dates = [e["dateKey"] for e in events]
+        self.assertEqual(dates, ["2026-10-19", "2026-10-21", "2026-10-23"])
+
+    def test_exdate_exclusions(self) -> None:
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:exdate-test-001
+SUMMARY:Weekly Sync
+DTSTART:20261019T100000Z
+DTEND:20261019T110000Z
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20261025T235959Z
+EXDATE:20261021T100000Z
+END:VEVENT
+END:VCALENDAR
+"""
+        tz = dt.timezone.utc
+        start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+        end = dt.datetime(2026, 10, 26, 23, 59, tzinfo=tz)
+        events = parse_ics_events(ics, start, end)
+
+        # Oct 21 is excluded, leaving Oct 19 and Oct 23
+        self.assertEqual(len(events), 2)
+        dates = [e["dateKey"] for e in events]
+        self.assertEqual(dates, ["2026-10-19", "2026-10-23"])
+
+    def test_exdate_date_only_exclusion(self) -> None:
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:exdate-date-001
+SUMMARY:Daily Check-in
+DTSTART:20261019T080000Z
+DTEND:20261019T083000Z
+RRULE:FREQ=DAILY;UNTIL=20261022T235959Z
+EXDATE;VALUE=DATE:20261020
+END:VEVENT
+END:VCALENDAR
+"""
+        tz = dt.timezone.utc
+        start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+        end = dt.datetime(2026, 10, 23, 23, 59, tzinfo=tz)
+        events = parse_ics_events(ics, start, end)
+
+        # Oct 19, 21, 22 (Oct 20 is excluded)
+        self.assertEqual(len(events), 3)
+        dates = [e["dateKey"] for e in events]
+        self.assertEqual(dates, ["2026-10-19", "2026-10-21", "2026-10-22"])
+
+    def test_all_day_event(self) -> None:
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:allday-001
+SUMMARY:Microsoft Build Conference
+DTSTART;VALUE=DATE:20261020
+DTEND;VALUE=DATE:20261021
+X-MICROSOFT-CDO-BUSYSTATUS:OOF
+END:VEVENT
+END:VCALENDAR
+"""
+        tz = dt.timezone(dt.timedelta(hours=8))
+        start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+        end = dt.datetime(2026, 10, 25, 23, 59, tzinfo=tz)
+        events = parse_ics_events(ics, start, end)
+
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertTrue(ev["isAllDay"])
+        self.assertEqual(ev["title"], "Microsoft Build Conference")
+        self.assertEqual(ev["dateKey"], "2026-10-20")
+        self.assertEqual(ev["startText"], "All Day")
+        self.assertEqual(ev["endText"], "All Day")
+        self.assertEqual(ev["status"], "OOF")
+
+    def test_organizer_parsing(self) -> None:
+        # CN with quotes
+        cn1 = parse_organizer('ORGANIZER;CN="Satya Nadella"', "mailto:satya@microsoft.com")
+        self.assertEqual(cn1, "Satya Nadella")
+
+        # CN without quotes
+        cn2 = parse_organizer("ORGANIZER;CN=Amy Hood;ROLE=REQ", "mailto:amy@microsoft.com")
+        self.assertEqual(cn2, "Amy Hood")
+
+        # Email only in val_part
+        cn3 = parse_organizer("ORGANIZER", "mailto:admin@example.com")
+        self.assertEqual(cn3, "admin@example.com")
+
+        # In complete ICS
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:org-test-001
+SUMMARY:Executive Sync
+ORGANIZER;CN="Brad Smith":mailto:brad@microsoft.com
+DTSTART:20261020T140000Z
+DTEND:20261020T150000Z
+END:VEVENT
+END:VCALENDAR
+"""
+        tz = dt.timezone.utc
+        start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+        end = dt.datetime(2026, 10, 25, 23, 59, tzinfo=tz)
+        events = parse_ics_events(ics, start, end)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["organizer"], "Brad Smith")
+
+    def test_busystatus_parsing(self) -> None:
+        statuses = ["FREE", "TENTATIVE", "BUSY", "OOF"]
+        for st in statuses:
+            ics = f"""BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:busy-{st}
+SUMMARY:Status Test {st}
+DTSTART:20261020T140000Z
+DTEND:20261020T150000Z
+X-MICROSOFT-CDO-BUSYSTATUS:{st}
+END:VEVENT
+END:VCALENDAR
+"""
+            tz = dt.timezone.utc
+            start = dt.datetime(2026, 10, 18, 0, 0, tzinfo=tz)
+            end = dt.datetime(2026, 10, 25, 23, 59, tzinfo=tz)
+            events = parse_ics_events(ics, start, end)
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["status"], st)
+
+    def test_meeting_url_extraction(self) -> None:
+        teams_join = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_xyz%40thread.v2/0"
+        teams_live = "https://teams.live.com/meet/9876543210"
+        zoom_url = "https://us02web.zoom.us/j/1234567890?pwd=secretpassword"
+        gmeet_url = "https://meet.google.com/abc-defg-hij"
+
+        self.assertEqual(extract_meeting_url(f"Join via {teams_join}"), teams_join)
+        self.assertEqual(extract_meeting_url(f"Call: {teams_live}"), teams_live)
+        self.assertEqual(extract_meeting_url(f"Zoom meeting at {zoom_url} please be on time"), zoom_url)
+        self.assertEqual(extract_meeting_url(f"Google meet: {gmeet_url}"), gmeet_url)
+
+    def test_local_event_add_and_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.dict(os.environ, {"XDG_STATE_HOME": tmpdir}):
+                # Mock create_m365_remote_event to None so purely local storage logic is exercised
+                with patch("scripts.m365_calendar.create_m365_remote_event", return_value=None):
+                    tz = dt.timezone(dt.timedelta(hours=8))
+                    now = dt.datetime.now(tz=tz)
+                    w_start = now - dt.timedelta(days=1)
+                    w_end = now + dt.timedelta(days=2)
+
+                    # Initially empty
+                    events = load_local_events(tz, w_start, w_end)
+                    self.assertEqual(len(events), 0)
+
+                    # Add a local event
+                    added = add_local_event(
+                        title="Standup Reminder",
+                        offset_minutes=10,
+                        duration_minutes=20,
+                        teams_url="https://teams.microsoft.com/l/meetup-join/123",
+                    )
+                    self.assertTrue(added["id"].startswith("local-"))
+
+                    # Verify loaded
+                    events = load_local_events(tz, w_start, w_end)
+                    self.assertEqual(len(events), 1)
+                    self.assertEqual(events[0]["title"], "Standup Reminder")
+                    self.assertEqual(events[0]["status"], "REMINDER")
+                    self.assertEqual(events[0]["teamsUrl"], "https://teams.microsoft.com/l/meetup-join/123")
+
+                    # Delete the event
+                    deleted = delete_local_event(added["id"])
+                    self.assertTrue(deleted)
+
+                    # Verify gone
+                    events = load_local_events(tz, w_start, w_end)
+                    self.assertEqual(len(events), 0)
+
+    def test_omaoutlook_calendar_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmpdir}):
+                oma_dir = Path(tmpdir) / "omaoutlook"
+                oma_dir.mkdir(parents=True, exist_ok=True)
+                cal_file = oma_dir / "calendar.json"
+
+                tz = dt.timezone.utc
+                now = dt.datetime(2026, 10, 18, 10, 0, tzinfo=tz)
+                start_ms = int(now.timestamp() * 1000)
+                end_ms = start_ms + 3600000
+
+                sample_data = {
+                    "events": [
+                        {
+                            "id": "oma-001",
+                            "subject": "Omaoutlook Board Review",
+                            "startMs": start_ms,
+                            "endMs": end_ms,
+                            "location": "Boardroom Alpha",
+                            "teamsUrl": "https://teams.microsoft.com/l/meetup-join/oma",
+                            "status": "BUSY",
+                            "organizer": {"emailAddress": {"name": "Chief Architect", "address": "chief@boey.org"}},
+                        }
+                    ]
+                }
+                cal_file.write_text(json.dumps(sample_data), encoding="utf-8")
+
+                w_start = now - dt.timedelta(days=1)
+                w_end = now + dt.timedelta(days=2)
+                events = load_omaoutlook_calendar(tz, w_start, w_end)
+
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["id"], "oma-001")
+                self.assertEqual(events[0]["title"], "Omaoutlook Board Review")
+                self.assertEqual(events[0]["organizer"], "Chief Architect")
+                self.assertEqual(events[0]["source"], "omaoutlook")
+
+    def test_paste_ics_from_clipboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpcfg:
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": tmpcfg}):
+                # Mock successful wl-paste with webcal URL
+                with patch("subprocess.run") as mock_run:
+                    mock_run.return_value = MagicMock(returncode=0, stdout="webcal://outlook.office365.com/owa/calendar/test.ics\n")
+                    res = paste_ics_from_clipboard()
+                    self.assertTrue(res)
+
+                    cfg_file = Path(tmpcfg) / "omarchy" / "surface-panel" / "m365.json"
+                    self.assertTrue(cfg_file.is_file())
+                    cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+                    self.assertEqual(cfg.get("icsUrl"), "webcal://outlook.office365.com/owa/calendar/test.ics")
+
+                # Mock invalid clipboard content
+                with patch("subprocess.run") as mock_run:
+                    mock_run.return_value = MagicMock(returncode=0, stdout="not-a-url\n")
+                    res = paste_ics_from_clipboard()
+                    self.assertFalse(res)
+
+    def test_calendar_model_js(self) -> None:
+        """Run Node test to verify model/CalendarModel.js eventProgress and hasConflict."""
+        test_script = """
+const fs = require('fs');
+const code = fs.readFileSync('model/CalendarModel.js', 'utf8').replace(/^\\s*\\.pragma\\s+library/m, '// .pragma library');
+const m = eval(`(function() { const module = { exports: {} }; ${code}\\nreturn module.exports; })()`);
+const assert = require('assert');
+
+// eventProgress tests
+assert.strictEqual(m.eventProgress(1000, 2000, 1500), 0.5);
+assert.strictEqual(m.eventProgress(1000, 2000, 1000), 0.0);
+assert.strictEqual(m.eventProgress(1000, 2000, 2500), 0);
+assert.strictEqual(m.eventProgress(1000, 2000, 500), 0);
+assert.strictEqual(m.eventProgress(2000, 1000, 1500), 0);
+
+// hasConflict tests
+const ev1 = { id: "1", startMs: 1000, endMs: 2000, status: "BUSY" };
+const ev2 = { id: "2", startMs: 1500, endMs: 2500, status: "BUSY" };
+const evNonOverlap = { id: "3", startMs: 2000, endMs: 3000, status: "BUSY" };
+const evFree = { id: "4", startMs: 1500, endMs: 2500, status: "FREE" };
+const evAllDay = { id: "5", startMs: 0, endMs: 86400000, status: "BUSY", isAllDay: true };
+const evSelf = { id: "1", startMs: 1000, endMs: 2000, status: "BUSY" };
+
+assert.strictEqual(m.hasConflict(ev1, [ev2]), true);
+assert.strictEqual(m.hasConflict(ev1, [evNonOverlap]), false);
+assert.strictEqual(m.hasConflict(ev1, [evFree]), false);
+assert.strictEqual(m.hasConflict(ev1, [evAllDay]), false);
+assert.strictEqual(m.hasConflict(evAllDay, [ev1]), false);
+assert.strictEqual(m.hasConflict(ev1, [evSelf]), false);
+
+console.log("CalendarModel.js tests passed!");
+"""
+        proc = subprocess.run(
+            ["node", "-e", test_script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node tests failed: {proc.stderr}")
+        self.assertIn("CalendarModel.js tests passed!", proc.stdout)
+
+    def test_snappy_decompress_literal(self) -> None:
+        """Test snappy_decompress with literal blocks of various sizes."""
+        # Short literal: length 5 -> ulen 5, tag (4 << 2) | 0 = 0x10
+        raw = b"\x05\x10hello"
+        self.assertEqual(snappy_decompress(raw), b"hello")
+
+        # Literal length 11: 'hello world' -> tag ((11 - 1) << 2) = 40 (0x28)
+        raw_hw = b"\x0b\x28hello world"
+        self.assertEqual(snappy_decompress(raw_hw), b"hello world")
+
+        # Literal with extra length bytes (length > 60, e.g. 64)
+        # ulen = 64, tag = (60 << 2) | 0 = 240 (0xF0), extra byte = 63 (0x3F)
+        payload = b"X" * 64
+        raw_long = bytes([64, 0xF0, 63]) + payload
+        self.assertEqual(snappy_decompress(raw_long), payload)
+
+    def test_snappy_decompress_copies(self) -> None:
+        """Test snappy_decompress with 1-byte and 2-byte offset copy operations."""
+        # 1-byte offset copy (ttype 1):
+        # Uncompressed len = 16. Literal 8 bytes '12345678' (tag = 7 << 2 = 28)
+        # Copy 8 bytes: length = 8 -> ((8-4) << 2) | 1 = 17 (0x11), offset = 8
+        raw_copy1 = bytes([16, 28]) + b"12345678" + bytes([17, 8])
+        self.assertEqual(snappy_decompress(raw_copy1), b"1234567812345678")
+
+        # 2-byte offset copy (ttype 2):
+        # Uncompressed len = 16. Literal 8 bytes 'ABCDEFGH' (tag = 28)
+        # Copy 8 bytes: tag = ((8-1) << 2) | 2 = 30 (0x1E), offset = 8 (little endian 8, 0)
+        raw_copy2 = bytes([16, 28]) + b"ABCDEFGH" + bytes([30, 8, 0])
+        self.assertEqual(snappy_decompress(raw_copy2), b"ABCDEFGHABCDEFGH")
+
+    def test_snappy_decompress_edge_cases(self) -> None:
+        """Test snappy_decompress on empty or truncated data."""
+        self.assertEqual(snappy_decompress(b""), b"")
+        # Incomplete buffer
+        self.assertEqual(snappy_decompress(b"\x20\x10"), b"")
+
+    def test_normalize_m365_rest_item_standard(self) -> None:
+        """Test normalization of standard Outlook REST v2.0 / Graph event payload."""
+        tz = dt.timezone(dt.timedelta(hours=8))
+        item = {
+            "Id": "rest-evt-001",
+            "Subject": "Quarterly Planning & Architecture",
+            "Start": {"DateTime": "2026-10-18T02:00:00Z", "TimeZone": "UTC"},
+            "End": {"DateTime": "2026-10-18T03:30:00Z", "TimeZone": "UTC"},
+            "IsAllDay": False,
+            "ShowAs": "Busy",
+            "Location": {"DisplayName": "Redmond Conference 42"},
+            "OnlineMeetingUrl": "https://teams.microsoft.com/l/meetup-join/q4plan",
+            "Organizer": {"EmailAddress": {"Name": "Satya Nadella", "Address": "satya@microsoft.com"}},
+        }
+        res = normalize_m365_rest_item(item, tz)
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["id"], "rest-evt-001")
+        self.assertEqual(res["title"], "Quarterly Planning & Architecture")
+        self.assertEqual(res["startText"], "10:00")
+        self.assertEqual(res["endText"], "11:30")
+        self.assertEqual(res["dateKey"], "2026-10-18")
+        self.assertEqual(res["location"], "Redmond Conference 42")
+        self.assertEqual(res["teamsUrl"], "https://teams.microsoft.com/l/meetup-join/q4plan")
+        self.assertEqual(res["status"], "BUSY")
+        self.assertEqual(res["source"], "m365")
+        self.assertFalse(res["isAllDay"])
+        self.assertEqual(res["organizer"], "Satya Nadella")
+
+    def test_normalize_m365_rest_item_all_day_and_statuses(self) -> None:
+        """Test normalize_m365_rest_item with all-day events and various status codes."""
+        tz = dt.timezone.utc
+        item = {
+            "id": "ad-001",
+            "subject": "Company Hackathon",
+            "start": {"dateTime": "2026-10-25T00:00:00"},
+            "end": {"dateTime": "2026-10-26T00:00:00"},
+            "isAllDay": True,
+            "showAs": "OOF",
+            "organizer": {"emailAddress": {"name": "Hackathon Leads"}},
+        }
+        res = normalize_m365_rest_item(item, tz)
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["id"], "ad-001")
+        self.assertTrue(res["isAllDay"])
+        self.assertEqual(res["startText"], "All Day")
+        self.assertEqual(res["endText"], "All Day")
+        self.assertEqual(res["status"], "OOF")
+        self.assertEqual(res["organizer"], "Hackathon Leads")
+
+        # Test Free status
+        item["showAs"] = "Free"
+        res_free = normalize_m365_rest_item(item, tz)
+        self.assertIsNotNone(res_free)
+        assert res_free is not None
+        self.assertEqual(res_free["status"], "FREE")
+
+        # Test Tentative status
+        item["showAs"] = "Tentative"
+        res_tentative = normalize_m365_rest_item(item, tz)
+        self.assertIsNotNone(res_tentative)
+        assert res_tentative is not None
+        self.assertEqual(res_tentative["status"], "TENTATIVE")
+
+    def test_normalize_m365_rest_item_window_filtering_and_invalid(self) -> None:
+        """Test normalize_m365_rest_item date window filtering and invalid payload handling."""
+        tz = dt.timezone.utc
+        item = {
+            "Id": "win-test-001",
+            "Subject": "After Hours Sync",
+            "Start": {"DateTime": "2026-10-18T18:00:00Z"},
+            "End": {"DateTime": "2026-10-18T19:00:00Z"},
+        }
+        # Window that ends before this event starts
+        w_early_start = dt.datetime(2026, 10, 18, 9, 0, tzinfo=tz)
+        w_early_end = dt.datetime(2026, 10, 18, 17, 0, tzinfo=tz)
+        self.assertIsNone(normalize_m365_rest_item(item, tz, w_early_start, w_early_end))
+
+        # Window that starts after this event ends
+        w_late_start = dt.datetime(2026, 10, 18, 20, 0, tzinfo=tz)
+        w_late_end = dt.datetime(2026, 10, 18, 22, 0, tzinfo=tz)
+        self.assertIsNone(normalize_m365_rest_item(item, tz, w_late_start, w_late_end))
+
+        # Window containing the event
+        w_contain_start = dt.datetime(2026, 10, 18, 12, 0, tzinfo=tz)
+        w_contain_end = dt.datetime(2026, 10, 18, 23, 59, tzinfo=tz)
+        res = normalize_m365_rest_item(item, tz, w_contain_start, w_contain_end)
+        self.assertIsNotNone(res)
+
+        # Invalid payloads
+        self.assertIsNone(normalize_m365_rest_item(None, tz))  # type: ignore[arg-type]
+        self.assertIsNone(normalize_m365_rest_item({}, tz))
+        self.assertIsNone(normalize_m365_rest_item({"Start": {}}, tz))
+
+
+if __name__ == "__main__":
+    unittest.main()

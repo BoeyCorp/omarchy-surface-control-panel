@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "id": "boeycorp.surface-panel",
+  "name": "Surface Control Panel",
+  "version": "0.1.0",
+  "author": "BoeyCorp & contributors",
+  "license": "MIT",
+  "description": "Touch-first full-screen Omarchy control panel for Microsoft Surface (eDP-1): live Microsoft 365 calendar & Outlook/Teams cockpit, quick system toggles, StreamDeck macro grid, and Surface Pen/Dial studio.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "ui/SurfaceControlPanel.qml",
+    "barWidget": "ui/BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Surface Control Panel",
+    "description": "Summon, focus Workspace 10, or toggle Overlay mode for the Surface touch control panel.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "defaultMode": "workspace",
+      "targetMonitor": "eDP-1",
+      "targetWorkspace": 10,
+      "m365IcsUrl": "",
+      "refreshMinutes": 5,
+      "showNextEventInBar": true
+    },
+    "schema": [
+      {
+        "key": "defaultMode",
+        "type": "enum",
+        "label": "Default display mode on Surface (eDP-1)",
+        "options": [
+          "workspace",
+          "overlay"
+        ],
+        "defaultValue": "workspace"
+      },
+      {
+        "key": "targetMonitor",
+        "type": "string",
+        "label": "Surface touchscreen output name",
+        "defaultValue": "eDP-1"
+      },
+      {
+        "key": "targetWorkspace",
+        "type": "integer",
+        "label": "Pinned Surface workspace number",
+        "min": 1,
+        "max": 20,
+        "step": 1,
+        "defaultValue": 10
+      },
+      {
+        "key": "m365IcsUrl",
+        "type": "string",
+        "label": "Microsoft 365 Published Calendar ICS URL (optional)",
+        "defaultValue": ""
+      },
+      {
+        "key": "refreshMinutes",
+        "type": "integer",
+        "label": "Calendar sync interval (minutes)",
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "defaultValue": 5
+      },
+      {
+        "key": "showNextEventInBar",
+        "type": "boolean",
+        "label": "Show next M365 meeting countdown in bar",
+        "defaultValue": true
+      }
+    ]
+  }
+}

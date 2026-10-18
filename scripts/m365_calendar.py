@@ -1,0 +1,1149 @@
+#!/usr/bin/env python3
+"""Microsoft 365 Calendar, Omaoutlook & Omateams aggregator for Omarchy Surface Control Panel.
+
+Supports:
+1. Live Microsoft 365 Calendar sync via Omaoutlook session & Outlook REST v2.0 API
+   (https://outlook.office.com/api/v2.0/me/calendarview & /me/events)
+2. Live Omaoutlook (/run/user/$UID/omaoutlook/status.json & calendar.json) & Omateams status
+3. Microsoft 365 Published ICS feed URL (--ics-url or ~/.config/omarchy/surface-panel/m365.json)
+   with RFC 5545 line unfolding, UTC/local datetime parsing, WEEKLY/DAILY recurrence with BYDAY,
+   EXDATE exclusions, all-day events (VALUE=DATE), ORGANIZER parsing, BUSYSTATUS mapping,
+   and automatic Microsoft Teams, Zoom, and Google Meet meeting URL extraction.
+4. Touch-friendly clipboard ICS pasting (--paste-ics-from-clipboard via wl-paste).
+5. Local quick-events & reminders stored in ~/.local/state/omarchy/surface-panel/events.json
+   (with --add-title / --add-offset-min / --add-duration-min and --delete-local-id).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+# Meeting join URL patterns: Microsoft Teams, Zoom, Google Meet
+MEETING_URL_PATTERNS = [
+    re.compile(
+        r"https://(?:teams\.microsoft\.com/l/meetup-join/[^\s<>\"')]+|teams\.live\.com/meet/[^\s<>\"')]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"https://(?:[a-zA-Z0-9-]+\.)?zoom\.us/(?:j|my|w)/[^\s<>\"')]+",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"https://meet\.google\.com/[a-zA-Z0-9-]+(?:\?[^\s<>\"')]+)?",
+        re.IGNORECASE,
+    ),
+]
+
+WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+
+
+def runtime_dir() -> Path:
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return Path(xdg)
+    return Path(f"/run/user/{os.getuid()}")
+
+
+def config_dir() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else (Path.home() / ".config")
+    return base / "omarchy" / "surface-panel"
+
+
+def state_dir() -> Path:
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else (Path.home() / ".local" / "state")
+    return base / "omarchy" / "surface-panel"
+
+
+def cache_dir() -> Path:
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else (Path.home() / ".cache")
+    return base / "omarchy-surface-panel"
+
+
+def data_dir() -> Path:
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return Path(xdg) if xdg else (Path.home() / ".local" / "share")
+
+
+def read_json_safe(path: Path) -> dict[str, Any]:
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def read_json_any(path: Path) -> Any:
+    try:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return None
+
+
+def read_omaoutlook_status() -> dict[str, Any]:
+    raw = read_json_safe(runtime_dir() / "omaoutlook" / "status.json")
+    return {
+        "running": bool(raw.get("running", False)),
+        "signedIn": bool(raw.get("signedIn", False)),
+        "unread": int(raw.get("unread", 0) or 0),
+        "visible": bool(raw.get("visible", False)),
+        "title": str(raw.get("title", "") or ""),
+        "url": str(raw.get("url", "") or ""),
+        "updated": int(raw.get("updated", 0) or 0),
+    }
+
+
+def snappy_decompress(data: bytes) -> bytes:
+    """Pure-Python Snappy block decompressor for reading LevelDB table blocks."""
+    pos, n, shift, ulen = 0, len(data), 0, 0
+    while pos < n:
+        b = data[pos]
+        pos += 1
+        ulen |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            break
+        shift += 7
+    out = bytearray()
+    while pos < n and len(out) < ulen:
+        tag = data[pos]
+        pos += 1
+        ttype = tag & 0x03
+        if ttype == 0:
+            length = (tag >> 2) + 1
+            if length > 60:
+                extra = length - 60
+                if pos + extra > n:
+                    break
+                length = int.from_bytes(data[pos : pos + extra], "little") + 1
+                pos += extra
+            out.extend(data[pos : pos + length])
+            pos += length
+        else:
+            if ttype == 1:
+                if pos >= n:
+                    break
+                length = ((tag >> 2) & 0x07) + 4
+                offset = ((tag & 0xE0) << 3) | data[pos]
+                pos += 1
+            elif ttype == 2:
+                if pos + 2 > n:
+                    break
+                length = (tag >> 2) + 1
+                offset = int.from_bytes(data[pos : pos + 2], "little")
+                pos += 2
+            else:
+                if pos + 4 > n:
+                    break
+                length = (tag >> 2) + 1
+                offset = int.from_bytes(data[pos : pos + 4], "little")
+                pos += 4
+            if offset <= 0 or offset > len(out):
+                break
+            for _ in range(length):
+                out.append(out[-offset])
+    return bytes(out)
+
+
+def _read_varint(buf: bytes, idx: int) -> tuple[int, int]:
+    val, shift = 0, 0
+    n = len(buf)
+    while idx < n:
+        b = buf[idx]
+        idx += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            break
+        shift += 7
+    return val, idx
+
+
+def read_leveldb_strings(ldb_dir: Path) -> str:
+    """Reads text records from a LevelDB directory (.ldb and .log files)."""
+    if not ldb_dir.is_dir():
+        return ""
+    parts: list[str] = []
+    for f in sorted(ldb_dir.iterdir()):
+        if not f.is_file() or f.suffix not in (".ldb", ".sst", ".log"):
+            continue
+        try:
+            raw = f.read_bytes()
+        except Exception:
+            continue
+        parts.append(raw.decode("utf-8", errors="ignore"))
+        if f.suffix in (".ldb", ".sst") and len(raw) > 48:
+            try:
+                footer = raw[-48:]
+                i = 0
+                _, i = _read_varint(footer, i)
+                _, i = _read_varint(footer, i)
+                idx_off, i = _read_varint(footer, i)
+                idx_sz, i = _read_varint(footer, i)
+                if idx_off + idx_sz < len(raw):
+                    idx_blk = raw[idx_off : idx_off + idx_sz]
+                    if raw[idx_off + idx_sz] == 1:
+                        idx_blk = snappy_decompress(idx_blk)
+                    if len(idx_blk) >= 4:
+                        num_restarts = int.from_bytes(idx_blk[-4:], "little")
+                        limit = len(idx_blk) - 4 * (1 + num_restarts)
+                        q = 0
+                        while q < limit:
+                            _, q = _read_varint(idx_blk, q)
+                            non_shared, q = _read_varint(idx_blk, q)
+                            val_len, q = _read_varint(idx_blk, q)
+                            q += non_shared
+                            val = idx_blk[q : q + val_len]
+                            q += val_len
+                            boff, vi = _read_varint(val, 0)
+                            bsz, vi = _read_varint(val, vi)
+                            if boff + bsz + 1 <= len(raw):
+                                bdata = raw[boff : boff + bsz]
+                                if raw[boff + bsz] == 1:
+                                    bdata = snappy_decompress(bdata)
+                                parts.append(bdata.decode("utf-8", errors="ignore"))
+            except Exception:
+                pass
+    return "\n".join(parts)
+
+
+def get_omaoutlook_calendar_session() -> str:
+    """Returns active Outlook session bearer from local omaoutlook storage if signed in."""
+    ldb_dir = data_dir() / "omaoutlook" / "omaoutlook" / "QtWebEngine" / "outlook" / "Local Storage" / "leveldb"
+    text = read_leveldb_strings(ldb_dir)
+    if not text:
+        return ""
+    best_tok = ""
+    best_exp = int(time.time())
+    for m in re.finditer(r"\{[^{}]*\"credentialType\":\"AccessToken\"[^{}]*\}", text):
+        try:
+            obj = json.loads(m.group(0))
+            exp = int(obj.get("expiresOn", 0) or 0)
+            target = str(obj.get("target", "") or "")
+            secret = str(obj.get("secret", "") or "")
+            if secret and exp > best_exp and "outlook.office.com/Calendars" in target:
+                best_exp = exp
+                best_tok = secret
+        except Exception:
+            continue
+    return best_tok
+
+
+def normalize_m365_rest_item(
+    item: dict[str, Any],
+    local_tz: dt.tzinfo,
+    window_start: dt.datetime | None = None,
+    window_end: dt.datetime | None = None,
+) -> dict[str, Any] | None:
+    """Normalizes an Outlook REST v2.0 / Graph event object into our standard dict."""
+    if not isinstance(item, dict):
+        return None
+    uid = str(item.get("Id") or item.get("id") or "")
+    title = str(item.get("Subject") or item.get("subject") or "Untitled M365 Event")
+    is_all_day = bool(item.get("IsAllDay") if "IsAllDay" in item else item.get("isAllDay", False))
+
+    raw_start = item.get("Start") or item.get("start") or {}
+    raw_end = item.get("End") or item.get("end") or {}
+    start_str = raw_start.get("DateTime") or raw_start.get("dateTime") or "" if isinstance(raw_start, dict) else str(raw_start)
+    end_str = raw_end.get("DateTime") or raw_end.get("dateTime") or "" if isinstance(raw_end, dict) else str(raw_end)
+    start_tz_name = (raw_start.get("TimeZone") or raw_start.get("timeZone") or "UTC") if isinstance(raw_start, dict) else "UTC"
+
+    if not start_str:
+        return None
+
+    def _parse_iso(s: str, tz_name: str, all_day: bool) -> dt.datetime | None:
+        clean = s.strip()
+        if "." in clean:
+            base, frac = clean.split(".", 1)
+            frac_digits = re.sub(r"[^0-9]", "", frac)[:6]
+            clean = f"{base}.{frac_digits}" if frac_digits else base
+        clean = clean.rstrip("Z")
+        try:
+            parsed = dt.datetime.fromisoformat(clean)
+        except Exception:
+            return None
+        if all_day:
+            return parsed.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=local_tz)
+        if tz_name.upper() == "UTC" or s.endswith("Z"):
+            return parsed.replace(tzinfo=dt.timezone.utc).astimezone(local_tz)
+        return parsed.replace(tzinfo=local_tz)
+
+    start_dt = _parse_iso(start_str, start_tz_name, is_all_day)
+    if not start_dt:
+        return None
+    end_dt = _parse_iso(end_str, start_tz_name, is_all_day) if end_str else None
+    if not end_dt or end_dt <= start_dt:
+        end_dt = start_dt + (dt.timedelta(days=1) if is_all_day else dt.timedelta(minutes=30))
+
+    if window_start and end_dt < window_start:
+        return None
+    if window_end and start_dt > window_end:
+        return None
+
+    loc_obj = item.get("Location") or item.get("location")
+    if isinstance(loc_obj, dict):
+        location = str(loc_obj.get("DisplayName") or loc_obj.get("displayName") or "")
+    else:
+        location = str(loc_obj or "")
+
+    raw_status = str(item.get("ShowAs") or item.get("showAs") or item.get("status") or "Busy").upper()
+    status_map = {"FREE": "FREE", "TENTATIVE": "TENTATIVE", "BUSY": "BUSY", "OOF": "OOF", "WORKINGELSEWHERE": "BUSY"}
+    status = status_map.get(raw_status, "BUSY")
+
+    online_meeting = item.get("OnlineMeeting") or item.get("onlineMeeting")
+    join_url = online_meeting.get("JoinUrl") or online_meeting.get("joinUrl") if isinstance(online_meeting, dict) else ""
+    body_preview = str(item.get("BodyPreview") or item.get("bodyPreview") or "")
+    teams_url = str(
+        item.get("OnlineMeetingUrl")
+        or item.get("onlineMeetingUrl")
+        or join_url
+        or extract_meeting_url(body_preview)
+        or extract_meeting_url(location)
+        or ""
+    )
+
+    org_obj = item.get("Organizer") or item.get("organizer")
+    organizer = ""
+    if isinstance(org_obj, dict):
+        email_addr = org_obj.get("EmailAddress") or org_obj.get("emailAddress")
+        if isinstance(email_addr, dict):
+            organizer = str(email_addr.get("Name") or email_addr.get("name") or email_addr.get("Address") or email_addr.get("address") or "")
+
+    return format_event_dict(
+        uid=uid or f"m365-{int(start_dt.timestamp())}",
+        title=title,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        location=location,
+        teams_url=teams_url,
+        status=status,
+        source="m365",
+        is_all_day=is_all_day,
+        organizer=organizer,
+    )
+
+
+def fetch_omaoutlook_m365_events(
+    local_tz: dt.tzinfo,
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+) -> tuple[list[dict[str, Any]], str]:
+    """Fetches live Microsoft 365 calendar events via the active omaoutlook session."""
+    c_dir = cache_dir()
+    c_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = c_dir / "m365_omaoutlook_events.json"
+
+    token = get_omaoutlook_calendar_session()
+    if not token:
+        cached = read_json_safe(cache_file)
+        items = cached.get("events", [])
+        if isinstance(items, list) and items:
+            return items, "cached (M365)"
+        return [], ""
+
+    start_iso = window_start.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = window_end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    select_cols = "Id,Subject,Start,End,IsAllDay,Location,OnlineMeetingUrl,WebLink,BodyPreview,ShowAs,Organizer"
+
+    urls = [
+        f"https://outlook.office.com/api/v2.0/me/calendarview?startDateTime={start_iso}&endDateTime={end_iso}&$top=100&$select={select_cols}",
+        f"https://outlook.office.com/api/v2.0/me/events?$top=25&$select={select_cols}",
+    ]
+
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    any_ok = False
+
+    for url in urls:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "Prefer": 'outlook.timezone="UTC"',
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                any_ok = True
+                for raw_item in payload.get("value", []):
+                    ev = normalize_m365_rest_item(raw_item, local_tz, window_start, window_end)
+                    if ev:
+                        key = (ev["title"], ev["startMs"])
+                        if key not in seen:
+                            seen.add(key)
+                            out.append(ev)
+        except Exception:
+            continue
+
+    if any_ok:
+        out.sort(key=lambda e: (e["startMs"], e["endMs"]))
+        try:
+            cache_file.write_text(json.dumps({"updatedMs": int(time.time() * 1000), "events": out}, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        return out, "live (M365)"
+
+    cached = read_json_safe(cache_file)
+    items = cached.get("events", [])
+    if isinstance(items, list):
+        return items, "cached (M365)"
+    return [], ""
+
+
+def create_m365_remote_event(title: str, start_dt: dt.datetime, end_dt: dt.datetime) -> dict[str, Any] | None:
+    """Creates an event directly on the user's Microsoft 365 calendar if session is active."""
+    token = get_omaoutlook_calendar_session()
+    if not token:
+        return None
+    body = {
+        "Subject": title,
+        "Start": {
+            "DateTime": start_dt.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+            "TimeZone": "UTC",
+        },
+        "End": {
+            "DateTime": end_dt.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+            "TimeZone": "UTC",
+        },
+    }
+    try:
+        req = urllib.request.Request(
+            "https://outlook.office.com/api/v2.0/me/events",
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Prefer": 'outlook.timezone="UTC"',
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            created = json.loads(resp.read().decode("utf-8", errors="replace"))
+            local_tz = start_dt.tzinfo or dt.timezone.utc
+            return normalize_m365_rest_item(created, local_tz)
+    except Exception:
+        return None
+
+
+def unfold_ics_lines(ics_text: str) -> list[str]:
+    unfolded: list[str] = []
+    for raw_line in ics_text.splitlines():
+        if raw_line.startswith((" ", "\t")) and unfolded:
+            unfolded[-1] += raw_line[1:]
+        else:
+            unfolded.append(raw_line.rstrip("\r"))
+    return unfolded
+
+
+def unescape_ics_text(val: str) -> str:
+    return (
+        val.replace("\\n", "\n")
+        .replace("\\N", "\n")
+        .replace("\\,", ",")
+        .replace("\\;", ";")
+        .replace("\\\\", "\\")
+        .strip()
+    )
+
+
+def extract_meeting_url(text: str) -> str:
+    if not text:
+        return ""
+    for pattern in MEETING_URL_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            return match.group(0)
+    return ""
+
+
+def parse_organizer(key_part: str, val_part: str) -> str:
+    """Extract display name (CN=) or email from ORGANIZER property."""
+    cn_match = re.search(r'CN=(?:"([^"]+)"|([^;:]+))', key_part, re.IGNORECASE)
+    if cn_match:
+        cn = (cn_match.group(1) or cn_match.group(2) or "").strip()
+        cn = unescape_ics_text(cn)
+        if cn:
+            return cn
+
+    val = val_part.strip()
+    email_match = re.search(r"(?:mailto:)?([^\s<>'\"\;\:]+@[^\s<>'\"\;\:]+)", val, re.IGNORECASE)
+    if email_match:
+        return email_match.group(1).strip()
+
+    clean_val = re.sub(r"^mailto:", "", val, flags=re.IGNORECASE).strip()
+    return unescape_ics_text(clean_val)
+
+
+def parse_ics_datetime(raw_val: str, local_tz: dt.tzinfo) -> dt.datetime | None:
+    val = raw_val.strip()
+    if not val:
+        return None
+    try:
+        if len(val) == 8 and val.isdigit():
+            d = dt.date(int(val[0:4]), int(val[4:6]), int(val[6:8]))
+            return dt.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=local_tz)
+
+        is_utc = val.endswith("Z")
+        clean = val[:-1] if is_utc else val
+        if "T" in clean:
+            date_part, time_part = clean.split("T", 1)
+            time_part = time_part[:6]
+            parsed = dt.datetime(
+                int(date_part[0:4]),
+                int(date_part[4:6]),
+                int(date_part[6:8]),
+                int(time_part[0:2]),
+                int(time_part[2:4]),
+                int(time_part[4:6]) if len(time_part) >= 6 else 0,
+                tzinfo=dt.timezone.utc if is_utc else local_tz,
+            )
+            return parsed.astimezone(local_tz)
+    except Exception:
+        return None
+    return None
+
+
+def parse_ics_events(
+    ics_text: str,
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+) -> list[dict[str, Any]]:
+    local_tz = window_start.tzinfo or dt.timezone.utc
+    lines = unfold_ics_lines(ics_text)
+    events: list[dict[str, Any]] = []
+    in_event = False
+    props: dict[str, str] = {}
+    prop_params: dict[str, str] = {}
+    exdate_lines: list[str] = []
+
+    for line in lines:
+        if line == "BEGIN:VEVENT":
+            in_event = True
+            props = {}
+            prop_params = {}
+            exdate_lines = []
+            continue
+        if line == "END:VEVENT":
+            in_event = False
+            ev = build_event_from_props(props, prop_params, exdate_lines, window_start, window_end, local_tz)
+            events.extend(ev)
+            continue
+        if in_event and ":" in line:
+            key_part, val_part = line.split(":", 1)
+            base_key = key_part.split(";", 1)[0].upper()
+            if base_key == "EXDATE":
+                exdate_lines.append(line)
+            else:
+                props[base_key] = val_part
+                prop_params[base_key] = key_part
+
+    return events
+
+
+def build_event_from_props(
+    props: dict[str, str],
+    prop_params: dict[str, str],
+    exdate_lines: list[str],
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+    local_tz: dt.tzinfo,
+) -> list[dict[str, Any]]:
+    raw_dtstart = props.get("DTSTART", "").strip()
+    if not raw_dtstart:
+        return []
+
+    dtstart_key_part = prop_params.get("DTSTART", "")
+    is_all_day = (
+        "VALUE=DATE" in dtstart_key_part.upper()
+        or (len(raw_dtstart) == 8 and raw_dtstart.isdigit())
+    )
+
+    dtstart = parse_ics_datetime(raw_dtstart, local_tz)
+    if not dtstart:
+        return []
+
+    raw_dtend = props.get("DTEND", "").strip()
+    dtend = parse_ics_datetime(raw_dtend, local_tz) if raw_dtend else None
+
+    if is_all_day:
+        if not dtend or dtend <= dtstart:
+            dtend = dtstart + dt.timedelta(days=1)
+        duration = dtend - dtstart
+    else:
+        if not dtend or dtend <= dtstart:
+            dtend = dtstart + dt.timedelta(minutes=30)
+        duration = dtend - dtstart
+
+    summary = unescape_ics_text(props.get("SUMMARY", "Untitled M365 Event"))
+    location = unescape_ics_text(props.get("LOCATION", ""))
+    description = unescape_ics_text(props.get("DESCRIPTION", ""))
+    uid = props.get("UID", f"m365-{int(dtstart.timestamp())}")
+
+    raw_busy = props.get("X-MICROSOFT-CDO-BUSYSTATUS", "").upper().strip()
+    if raw_busy in ("FREE", "TENTATIVE", "BUSY", "OOF"):
+        busy_status = raw_busy
+    elif props.get("TRANSP", "").upper().strip() == "TRANSPARENT":
+        busy_status = "FREE"
+    elif raw_busy:
+        busy_status = raw_busy
+    else:
+        busy_status = "BUSY"
+
+    teams_url = extract_meeting_url(description) or extract_meeting_url(location)
+    if not teams_url and "teams" in location.lower():
+        teams_url = "https://teams.microsoft.com/"
+
+    organizer = parse_organizer(
+        prop_params.get("ORGANIZER", ""),
+        props.get("ORGANIZER", ""),
+    )
+
+    excluded_timestamps: set[int] = set()
+    excluded_dates: set[str] = set()
+    for exline in exdate_lines:
+        if ":" not in exline:
+            continue
+        ex_k, ex_v = exline.split(":", 1)
+        is_date_val = "VALUE=DATE" in ex_k.upper()
+        for item in ex_v.split(","):
+            part = item.strip()
+            if not part:
+                continue
+            ex_dt = parse_ics_datetime(part, local_tz)
+            if ex_dt:
+                excluded_timestamps.add(int(ex_dt.timestamp()))
+                if is_date_val or (len(part) == 8 and part.isdigit()):
+                    excluded_dates.add(ex_dt.strftime("%Y-%m-%d"))
+
+    def is_excluded(occ: dt.datetime) -> bool:
+        if int(occ.timestamp()) in excluded_timestamps:
+            return True
+        if occ.strftime("%Y-%m-%d") in excluded_dates:
+            return True
+        return False
+
+    occurrences: list[dt.datetime] = [dtstart]
+    rrule = props.get("RRULE", "")
+    if rrule:
+        rrule_parts = dict(
+            item.split("=", 1) for item in rrule.split(";") if "=" in item
+        )
+        freq = rrule_parts.get("FREQ", "").upper()
+        interval = max(1, int(rrule_parts.get("INTERVAL", 1)))
+        count = int(rrule_parts.get("COUNT", 999999)) if "COUNT" in rrule_parts else 999999
+        until_dt = (
+            parse_ics_datetime(rrule_parts["UNTIL"], local_tz)
+            if "UNTIL" in rrule_parts
+            else window_end
+        )
+        effective_end = min(window_end, until_dt or window_end)
+
+        byday_str = rrule_parts.get("BYDAY", "").strip()
+        target_wds: list[int] = []
+        if byday_str:
+            for d in byday_str.split(","):
+                code = d.strip()[-2:].upper()
+                if code in WEEKDAYS:
+                    target_wds.append(WEEKDAYS[code])
+            target_wds = sorted(set(target_wds))
+
+        if freq == "WEEKLY":
+            if target_wds:
+                week_monday = dtstart.date() - dt.timedelta(days=dtstart.weekday())
+                w = 0
+                while len(occurrences) < count and len(occurrences) < 120:
+                    week_start = week_monday + dt.timedelta(weeks=w * interval)
+                    if week_start > effective_end.date():
+                        break
+                    for wd in target_wds:
+                        cand_date = week_start + dt.timedelta(days=wd)
+                        cand_dt = dt.datetime.combine(cand_date, dtstart.time()).replace(tzinfo=dtstart.tzinfo)
+                        if cand_dt < dtstart:
+                            continue
+                        if cand_dt > effective_end:
+                            continue
+                        if cand_dt not in occurrences:
+                            occurrences.append(cand_dt)
+                        if len(occurrences) >= count or len(occurrences) >= 120:
+                            break
+                    w += 1
+            else:
+                cur = dtstart + dt.timedelta(weeks=interval)
+                while cur <= effective_end and len(occurrences) < min(count, 120):
+                    occurrences.append(cur)
+                    cur += dt.timedelta(weeks=interval)
+        elif freq == "DAILY":
+            cur = dtstart + dt.timedelta(days=interval)
+            while cur <= effective_end and len(occurrences) < min(count, 120):
+                if not target_wds or cur.weekday() in target_wds:
+                    occurrences.append(cur)
+                cur += dt.timedelta(days=interval)
+
+    occurrences = [occ for occ in occurrences if not is_excluded(occ)]
+    occurrences.sort()
+
+    results: list[dict[str, Any]] = []
+    for occ_start in occurrences:
+        occ_end = occ_start + duration
+        if occ_end < window_start or occ_start > window_end:
+            continue
+        results.append(
+            format_event_dict(
+                uid=f"{uid}-{int(occ_start.timestamp())}",
+                title=summary,
+                start_dt=occ_start,
+                end_dt=occ_end,
+                location=location,
+                teams_url=teams_url,
+                status=busy_status,
+                source="m365",
+                is_all_day=is_all_day,
+                organizer=organizer,
+            )
+        )
+    return results
+
+
+def format_event_dict(
+    uid: str,
+    title: str,
+    start_dt: dt.datetime,
+    end_dt: dt.datetime,
+    location: str = "",
+    teams_url: str = "",
+    status: str = "BUSY",
+    source: str = "m365",
+    is_all_day: bool = False,
+    organizer: str = "",
+) -> dict[str, Any]:
+    return {
+        "id": uid,
+        "title": title,
+        "startMs": int(start_dt.timestamp() * 1000),
+        "endMs": int(end_dt.timestamp() * 1000),
+        "startText": "All Day" if is_all_day else start_dt.strftime("%H:%M"),
+        "endText": "All Day" if is_all_day else end_dt.strftime("%H:%M"),
+        "dateKey": start_dt.strftime("%Y-%m-%d"),
+        "location": location,
+        "teamsUrl": teams_url,
+        "meetingUrl": teams_url,
+        "status": status,
+        "source": source,
+        "isAllDay": is_all_day,
+        "organizer": organizer,
+    }
+
+
+def load_local_events(
+    local_tz: dt.tzinfo,
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+) -> list[dict[str, Any]]:
+    events_file = state_dir() / "events.json"
+    raw = read_json_safe(events_file)
+    items = raw.get("events", [])
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        try:
+            start_ms = int(item.get("startMs", 0))
+            end_ms = int(item.get("endMs", start_ms + 1800000))
+            start_dt = dt.datetime.fromtimestamp(start_ms / 1000.0, tz=local_tz)
+            end_dt = dt.datetime.fromtimestamp(end_ms / 1000.0, tz=local_tz)
+            if end_dt < window_start or start_dt > window_end:
+                continue
+            is_all_day = bool(item.get("isAllDay", False))
+            teams_url = str(item.get("teamsUrl") or item.get("meetingUrl") or "")
+            out.append(
+                format_event_dict(
+                    uid=str(item.get("id") or f"local-{idx}"),
+                    title=str(item.get("title") or "Reminder"),
+                    start_dt=start_dt,
+                    end_dt=end_dt,
+                    location=str(item.get("location") or ""),
+                    teams_url=teams_url,
+                    status=str(item.get("status") or "REMINDER"),
+                    source=str(item.get("source") or "local"),
+                    is_all_day=is_all_day,
+                    organizer=str(item.get("organizer") or ""),
+                )
+            )
+        except Exception:
+            continue
+    return out
+
+
+def add_local_event(
+    title: str,
+    offset_minutes: int,
+    duration_minutes: int,
+    teams_url: str = "",
+) -> dict[str, Any]:
+    now = dt.datetime.now().astimezone()
+    start_dt = now + dt.timedelta(minutes=offset_minutes)
+    if offset_minutes >= 15:
+        minute_bucket = (start_dt.minute // 5) * 5
+        start_dt = start_dt.replace(minute=minute_bucket, second=0, microsecond=0)
+    end_dt = start_dt + dt.timedelta(minutes=max(5, duration_minutes))
+
+    clean_title = title.strip() or "Surface Quick Reminder"
+
+    # Also attempt to create directly on Microsoft 365 if connected
+    remote_ev = create_m365_remote_event(clean_title, start_dt, end_dt)
+    if remote_ev:
+        return remote_ev
+
+    s_dir = state_dir()
+    s_dir.mkdir(parents=True, exist_ok=True)
+    events_file = s_dir / "events.json"
+    raw = read_json_safe(events_file)
+    items = raw.get("events", [])
+    if not isinstance(items, list):
+        items = []
+
+    ev = format_event_dict(
+        uid=f"local-{int(now.timestamp() * 1000)}",
+        title=clean_title,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        location="Surface Panel",
+        teams_url=teams_url,
+        status="REMINDER",
+        source="local",
+    )
+    items.append(ev)
+    events_file.write_text(json.dumps({"events": items}, indent=2) + "\n", encoding="utf-8")
+    return ev
+
+
+def delete_local_event(event_id: str) -> bool:
+    target = str(event_id).strip()
+    if not target:
+        return False
+    events_file = state_dir() / "events.json"
+    raw = read_json_safe(events_file)
+    items = raw.get("events", [])
+    if not isinstance(items, list):
+        return False
+    new_items = [it for it in items if str(it.get("id") or "") != target]
+    if len(new_items) != len(items):
+        events_file.write_text(json.dumps({"events": new_items}, indent=2) + "\n", encoding="utf-8")
+        return True
+    return False
+
+
+def load_omaoutlook_calendar(
+    local_tz: dt.tzinfo,
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+) -> list[dict[str, Any]]:
+    cal_file = runtime_dir() / "omaoutlook" / "calendar.json"
+    raw = read_json_any(cal_file)
+    if not raw:
+        return []
+
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        items = raw.get("events") or raw.get("value") or []
+    else:
+        return []
+
+    if not isinstance(items, list):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        try:
+            uid = str(item.get("id") or item.get("uid") or f"omaoutlook-{idx}")
+            title = str(item.get("subject") or item.get("title") or item.get("summary") or "Untitled Event")
+            is_all_day = bool(item.get("isAllDay", False))
+
+            start_dt: dt.datetime | None = None
+            end_dt: dt.datetime | None = None
+
+            if "startMs" in item:
+                start_ms = int(item["startMs"])
+                start_dt = dt.datetime.fromtimestamp(start_ms / 1000.0, tz=local_tz)
+                end_ms = int(item.get("endMs", start_ms + 1800000))
+                end_dt = dt.datetime.fromtimestamp(end_ms / 1000.0, tz=local_tz)
+            else:
+                raw_start = item.get("start")
+                raw_end = item.get("end")
+                start_str = (
+                    raw_start.get("dateTime", "") if isinstance(raw_start, dict) else str(raw_start or "")
+                )
+                end_str = (
+                    raw_end.get("dateTime", "") if isinstance(raw_end, dict) else str(raw_end or "")
+                )
+                if start_str:
+                    try:
+                        start_dt = dt.datetime.fromisoformat(start_str.replace("Z", "+00:00")).astimezone(local_tz)
+                    except Exception:
+                        start_dt = parse_ics_datetime(start_str, local_tz)
+                if end_str:
+                    try:
+                        end_dt = dt.datetime.fromisoformat(end_str.replace("Z", "+00:00")).astimezone(local_tz)
+                    except Exception:
+                        end_dt = parse_ics_datetime(end_str, local_tz)
+
+            if not start_dt:
+                continue
+            if not end_dt or end_dt <= start_dt:
+                end_dt = start_dt + (dt.timedelta(days=1) if is_all_day else dt.timedelta(minutes=30))
+
+            if end_dt < window_start or start_dt > window_end:
+                continue
+
+            loc_val = item.get("location")
+            if isinstance(loc_val, dict):
+                location = str(loc_val.get("displayName", "") or "")
+            else:
+                location = str(loc_val or "")
+
+            raw_status = str(item.get("status") or item.get("showAs") or "BUSY").upper()
+            if raw_status in ("FREE", "TENTATIVE", "BUSY", "OOF"):
+                status = raw_status
+            else:
+                status = "BUSY"
+
+            teams_url = str(
+                item.get("teamsUrl")
+                or item.get("joinUrl")
+                or item.get("onlineMeetingUrl")
+                or (item.get("onlineMeeting", {}).get("joinUrl") if isinstance(item.get("onlineMeeting"), dict) else "")
+                or item.get("webLink")
+                or ""
+            )
+            if not teams_url:
+                teams_url = extract_meeting_url(str(item.get("bodyPreview") or item.get("description") or location))
+
+            org_val = item.get("organizer")
+            if isinstance(org_val, dict):
+                email_dict = org_val.get("emailAddress", {}) if isinstance(org_val.get("emailAddress"), dict) else {}
+                organizer = str(email_dict.get("name") or email_dict.get("address") or org_val.get("name") or "")
+            else:
+                organizer = str(org_val or "")
+
+            out.append(
+                format_event_dict(
+                    uid=uid,
+                    title=title,
+                    start_dt=start_dt,
+                    end_dt=end_dt,
+                    location=location,
+                    teams_url=teams_url,
+                    status=status,
+                    source="omaoutlook",
+                    is_all_day=is_all_day,
+                    organizer=organizer,
+                )
+            )
+        except Exception:
+            continue
+    return out
+
+
+def paste_ics_from_clipboard() -> bool:
+    """Reads wl-paste clipboard, validates ICS URL, and persists to m365.json."""
+    try:
+        proc = subprocess.run(
+            ["wl-paste", "-n"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False
+        raw_text = proc.stdout.strip()
+    except Exception:
+        return False
+
+    if not raw_text:
+        return False
+
+    if not (
+        raw_text.startswith("https://")
+        or raw_text.startswith("http://")
+        or raw_text.startswith("webcal://")
+    ):
+        return False
+
+    c_dir = config_dir()
+    c_dir.mkdir(parents=True, exist_ok=True)
+    cfg_file = c_dir / "m365.json"
+    cfg = read_json_safe(cfg_file)
+    cfg["icsUrl"] = raw_text
+    cfg_file.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
+def fetch_ics_text(ics_url: str) -> tuple[str, str]:
+    c_dir = cache_dir()
+    c_dir.mkdir(parents=True, exist_ok=True)
+    cached_ics = c_dir / "m365.ics"
+
+    url = ics_url.strip()
+    if url.startswith("webcal://"):
+        url = "https://" + url[len("webcal://") :]
+
+    if url:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "OmarchySurfaceControlPanel/0.1"},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                if "BEGIN:VCALENDAR" in body:
+                    cached_ics.write_text(body, encoding="utf-8")
+                    return body, "live"
+        except Exception as exc:
+            if cached_ics.is_file():
+                return cached_ics.read_text(encoding="utf-8", errors="replace"), f"cached ({exc})"
+            return "", f"error: {exc}"
+
+    if cached_ics.is_file():
+        return cached_ics.read_text(encoding="utf-8", errors="replace"), "cached"
+    return "", "unconfigured"
+
+
+def resolve_configured_ics_url(cli_url: str) -> str:
+    if cli_url and cli_url.strip():
+        return cli_url.strip()
+    env_url = os.environ.get("M365_ICS_URL", "").strip()
+    if env_url:
+        return env_url
+    cfg = read_json_safe(config_dir() / "m365.json")
+    return str(cfg.get("icsUrl", "") or "").strip()
+
+
+def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 120) -> dict[str, Any]:
+    now = dt.datetime.now().astimezone()
+    local_tz = now.tzinfo or dt.timezone.utc
+    window_start = (now - dt.timedelta(days=days_back)).replace(hour=0, minute=0, second=0, microsecond=0)
+    window_end = (now + dt.timedelta(days=days_ahead)).replace(hour=23, minute=59, second=59, microsecond=0)
+
+    effective_url = resolve_configured_ics_url(ics_url)
+    ics_text, sync_state = fetch_ics_text(effective_url)
+
+    events: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_keys: set[tuple[str, int]] = set()
+
+    def add_unique(ev_list: list[dict[str, Any]]) -> None:
+        for ev in ev_list:
+            eid = ev.get("id")
+            ekey = (ev.get("title", ""), ev.get("startMs", 0))
+            if eid and eid in seen_ids:
+                continue
+            if ekey in seen_keys:
+                continue
+            if eid:
+                seen_ids.add(eid)
+            seen_keys.add(ekey)
+            events.append(ev)
+
+    if ics_text:
+        add_unique(parse_ics_events(ics_text, window_start, window_end))
+
+    m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
+    if m365_events:
+        add_unique(m365_events)
+    if m365_state and sync_state == "unconfigured":
+        sync_state = m365_state
+
+    add_unique(load_omaoutlook_calendar(local_tz, window_start, window_end))
+    add_unique(load_local_events(local_tz, window_start, window_end))
+    events.sort(key=lambda e: (e["startMs"], e["endMs"]))
+
+    outlook = read_omaoutlook_status()
+    return {
+        "updatedMs": int(now.timestamp() * 1000),
+        "todayKey": now.strftime("%Y-%m-%d"),
+        "syncState": sync_state,
+        "icsConfigured": bool(effective_url) or bool(m365_state),
+        "icsUrl": effective_url,
+        "outlook": outlook,
+        "events": events,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="M365 Calendar & Omaoutlook bridge")
+    parser.add_argument("--ics-url", default="", help="Microsoft 365 Published ICS URL")
+    parser.add_argument(
+        "--set-ics-url",
+        default=None,
+        help="Persist Microsoft 365 ICS URL to ~/.config/omarchy/surface-panel/m365.json",
+    )
+    parser.add_argument(
+        "--paste-ics-from-clipboard",
+        action="store_true",
+        help="Read wl-paste and persist M365 ICS URL if valid",
+    )
+    parser.add_argument(
+        "--delete-local-id",
+        default="",
+        help="Delete a local reminder/event by ID",
+    )
+    parser.add_argument("--add-title", default="", help="Add a local event/reminder with title")
+    parser.add_argument("--add-offset-min", type=int, default=30, help="Start offset in minutes from now")
+    parser.add_argument("--add-duration-min", type=int, default=30, help="Duration in minutes")
+    parser.add_argument("--add-teams-url", default="", help="Optional Teams URL for the event")
+    args = parser.parse_args(argv)
+
+    if args.paste_ics_from_clipboard:
+        paste_ics_from_clipboard()
+
+    if args.set_ics_url is not None:
+        c_dir = config_dir()
+        c_dir.mkdir(parents=True, exist_ok=True)
+        cfg_file = c_dir / "m365.json"
+        cfg = read_json_safe(cfg_file)
+        cfg["icsUrl"] = args.set_ics_url.strip()
+        cfg_file.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    if args.delete_local_id:
+        delete_local_event(args.delete_local_id)
+
+    if args.add_title:
+        add_local_event(
+            title=args.add_title,
+            offset_minutes=args.add_offset_min,
+            duration_minutes=args.add_duration_min,
+            teams_url=args.add_teams_url,
+        )
+
+    payload = collect_payload(ics_url=args.ics_url)
+    sys.stdout.write(json.dumps(payload) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
