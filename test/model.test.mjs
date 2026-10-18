@@ -131,3 +131,21 @@ test("app mode status text", () => {
   assert.equal(Model.appModeText({ app_mode: "scroll", window_class: "firefox" }), "Scroll, from the rule for firefox")
   assert.equal(Model.appModeText({ app_mode: null }), "")
 })
+
+test("touch command flips one setting and names all three", () => {
+  const settings = { touchscreen: true, disable_on_palm: false, disable_on_stylus: true }
+  assert.deepEqual(plain(Model.touchCommand(settings, "disable_on_palm")).slice(2).join(" "),
+    "set --touchscreen on --palm on --stylus on")
+  assert.deepEqual(plain(Model.touchCommand(settings, "touchscreen")).slice(2).join(" "),
+    "set --touchscreen off --palm off --stylus on")
+  assert.equal(Model.touchCommand(settings, "touchscreen")[0], "pkexec")
+  assert.equal(settings.touchscreen, true)
+})
+
+test("touch problems and exit codes", () => {
+  assert.match(Model.touchProblem({ iptsd_installed: false }), /not installed/)
+  assert.match(Model.touchProblem({ iptsd_installed: true, helper_installed: false, helper: "/x" }), /\/x/)
+  assert.equal(Model.touchProblem({ iptsd_installed: true, helper_installed: true, iptsd_running: true }), "")
+  assert.equal(Model.touchExitText(0), "")
+  assert.match(Model.touchExitText(126), /canceled/)
+})

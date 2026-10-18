@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 use surface_core::config::{ActionKind, Config, DialMode, parse_cli_value};
 use surface_core::protocol::{API_VERSION, Response};
+use surface_core::touch::{self, TouchSettings};
 use surface_core::{VERSION, devices, hook, paths};
 
 #[derive(Parser)]
@@ -42,6 +43,12 @@ enum Command {
     Dial { mode: Option<String> },
     /// Send a haptic pulse to the Dial.
     Haptic,
+    /// Show the touchscreen settings, or change one with pkexec:
+    /// `touch touchscreen|palm|stylus on|off`, or `touch reset`.
+    Touch {
+        key: Option<String>,
+        value: Option<String>,
+    },
     /// Send fake Dial input, for tests without a Dial:
     /// `rotate N` (detents, negative is counterclockwise), `press`, or `hold`.
     #[command(hide = true)]
@@ -187,6 +194,7 @@ fn run(cli: &Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Touch { key, value } => touch(cli, key.as_deref(), value.as_deref()),
         Command::Haptic => {
             Client::connect()?.call("test-haptic", json!({}))?;
             if !cli.json {
@@ -194,6 +202,64 @@ fn run(cli: &Cli) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// Works without the daemon: the settings file is readable by everyone.
+fn touch(cli: &Cli, key: Option<&str>, value: Option<&str>) -> Result<()> {
+    let current = TouchSettings::read();
+    let next = match (key, value) {
+        (None, None) => {
+            if cli.json {
+                return print_json(&json!(current));
+            }
+            let on = |b: bool| if b { "on" } else { "off" };
+            println!("touchscreen  {}", on(current.touchscreen));
+            println!(
+                "palm         {} (ignore touch while a palm is on the screen)",
+                on(current.disable_on_palm)
+            );
+            println!(
+                "stylus       {} (ignore touch while the pen is near)",
+                on(current.disable_on_stylus)
+            );
+            if !touch::iptsd_installed() {
+                println!("\niptsd is not installed, so these settings have no effect.");
+            }
+            return Ok(());
+        }
+        (Some("reset"), None) => TouchSettings::default(),
+        (Some(key), Some(value)) => {
+            let value = match value {
+                "on" | "true" => true,
+                "off" | "false" => false,
+                _ => bail!("use on or off, not `{value}`"),
+            };
+            let mut next = current;
+            match key {
+                "touchscreen" => next.touchscreen = value,
+                "palm" => next.disable_on_palm = value,
+                "stylus" => next.disable_on_stylus = value,
+                _ => bail!("unknown setting `{key}`; use touchscreen, palm, or stylus"),
+            }
+            next
+        }
+        _ => bail!("use `touch`, `touch reset`, or `touch touchscreen|palm|stylus on|off`"),
+    };
+    if !touch::helper_installed() {
+        bail!("{} is not installed", touch::HELPER_PATH);
+    }
+    let status = std::process::Command::new("pkexec")
+        .arg(touch::HELPER_PATH)
+        .args(touch::helper_args(&next))
+        .status()
+        .context("run pkexec")?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(126) | Some(127) => {
+            bail!("not authorized (the password prompt was canceled or failed)")
+        }
+        _ => bail!("surface-iptsd-helper failed: {status}"),
     }
 }
 

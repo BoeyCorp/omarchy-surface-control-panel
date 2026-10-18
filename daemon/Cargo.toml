@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["surface-core", "surfaced", "omarchy-surface"]
+members = ["surface-core", "surfaced", "omarchy-surface", "surface-iptsd-helper"]
 
 [workspace.package]
 version = "0.1.0"

@@ -283,3 +283,37 @@ function appModeText(dial) {
   if (!dial || !dial.app_mode) return ""
   return dialModeInfo(dial.app_mode).label + ", from the rule for " + dial.window_class
 }
+
+var TOUCH_HELPER = "/usr/lib/omarchy-surface/surface-iptsd-helper"
+
+// The pkexec command that applies `settings` with one key flipped. The
+// arguments match helper_args in surface-core/src/touch.rs.
+function touchCommand(settings, key) {
+  var next = {
+    touchscreen: settings.touchscreen !== false,
+    disable_on_palm: settings.disable_on_palm === true,
+    disable_on_stylus: settings.disable_on_stylus === true
+  }
+  next[key] = !next[key]
+  function on(b) { return b ? "on" : "off" }
+  return ["pkexec", TOUCH_HELPER, "set",
+    "--touchscreen", on(next.touchscreen),
+    "--palm", on(next.disable_on_palm),
+    "--stylus", on(next.disable_on_stylus)]
+}
+
+// Why the touch toggles cannot work, or "" if they can.
+function touchProblem(touch) {
+  if (!touch) return "Reading the touchscreen state…"
+  if (!touch.iptsd_installed) return "iptsd is not installed, so these settings have no effect. Install it from the linux-surface repository."
+  if (!touch.helper_installed) return "The helper " + touch.helper + " is not installed. Install the omarchy-surface package."
+  if (!touch.iptsd_running) return "iptsd is not running. The settings start when iptsd starts."
+  return ""
+}
+
+// pkexec exit codes: 126 = the password dialog was canceled, 127 = not authorized.
+function touchExitText(code) {
+  if (code === 0) return ""
+  if (code === 126 || code === 127) return "Not changed: the password dialog was canceled or the password was wrong."
+  return "The helper failed (exit code " + code + "). Run `omarchy-surface touch` in a terminal for details."
+}

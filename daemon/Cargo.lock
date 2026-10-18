@@ -345,6 +345,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "surface-iptsd-helper"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "surface-core",
+]
+
+[[package]]
 name = "surfaced"
 version = "0.1.0"
 dependencies = [

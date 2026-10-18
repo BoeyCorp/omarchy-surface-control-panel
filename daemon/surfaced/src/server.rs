@@ -227,6 +227,7 @@ async fn handle(shared: &Shared, method: &str, params: Value) -> Result<Value> {
             shared.dial.simulate(input);
             Ok(json!({}))
         }
+        "touch" => Ok(tokio::task::spawn_blocking(touch_status).await?),
         "test-haptic" => {
             shared
                 .dial
@@ -272,4 +273,30 @@ fn line(value: &impl serde::Serialize) -> String {
     let mut text = serde_json::to_string(value).expect("messages always serialize");
     text.push('\n');
     text
+}
+
+/// The iptsd state for the Touch tab. Clients change it with the helper.
+fn touch_status() -> Value {
+    use surface_core::touch;
+    let running = std::process::Command::new("systemctl")
+        .args([
+            "list-units",
+            "--type=service",
+            "--state=active",
+            "--no-legend",
+            "--plain",
+            "iptsd@*",
+        ])
+        .output()
+        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+    json!({
+        "settings": touch::TouchSettings::read(),
+        "file": touch::IPTSD_FILE,
+        "file_exists": std::path::Path::new(touch::IPTSD_FILE).exists(),
+        "iptsd_installed": touch::iptsd_installed(),
+        "iptsd_running": running,
+        "helper": touch::HELPER_PATH,
+        "helper_installed": touch::helper_installed(),
+    })
 }

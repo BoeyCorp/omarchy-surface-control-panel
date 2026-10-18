@@ -8,5 +8,6 @@ pub mod hook;
 pub mod luagen;
 pub mod paths;
 pub mod protocol;
+pub mod touch;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

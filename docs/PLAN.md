@@ -133,13 +133,24 @@ name. Device names change between kernel versions.
 
 ### 4.3 Touch
 
-`iptsd` runs on all supported Surface computers. The Touch tab shows:
+| Feature | Linux mechanism | UI control |
+|---|---|---|
+| Touchscreen on/off | iptsd `[Touchscreen] Disable` | Toggle |
+| Palm rejection | iptsd `[Touchscreen] DisableOnPalm` | Toggle |
+| Off near the pen | iptsd `[Touchscreen] DisableOnStylus` | Toggle |
 
-- Touchscreen on/off (the existing Omarchy `touchscreen` input toggle).
-- Palm rejection options (shared with the Pen tab).
-
-The helper writes only `/etc/iptsd.d/90-omarchy-surface.conf`. It never
-changes device values (`[Config]`) from `/usr/share/iptsd`.
+- The settings are in `/etc/iptsd.d/90-omarchy-surface.conf`. The file sets
+  only these three keys, never device values. If all three are at the iptsd
+  defaults, the helper removes the file.
+- `surface-iptsd-helper` (installed to `/usr/lib/omarchy-surface/`) is the only
+  root code. It takes three on/off values, writes the file, and runs
+  `systemctl try-restart iptsd@*.service`.
+- The panel and the CLI start the helper with `pkexec`, not `surfaced`:
+  polkit asks for a password only for a caller in the login session, and a
+  systemd user service is outside it. The polkit action
+  `com.boeycorp.omarchy-surface.iptsd` uses `auth_admin_keep`.
+- `surfaced` reports the state with the `touch` method. The file is readable
+  by all users.
 
 ### 4.4 Devices
 

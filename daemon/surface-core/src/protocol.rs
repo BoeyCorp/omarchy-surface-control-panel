@@ -17,6 +17,10 @@
 //! - `monitors` → `[{name, description, width, height}]`
 //! - `dial` → `{connected, haptics_available, mode, modes, app_mode, window_class, error}`
 //! - `dial-mode {mode}` → the `dial` result after the change
+//! - `touch` → `{settings: {touchscreen, disable_on_palm, disable_on_stylus},
+//!   file, file_exists, iptsd_installed, iptsd_running, helper, helper_installed}`.
+//!   Clients change the settings with `pkexec surface-iptsd-helper`, because
+//!   polkit needs a caller in the login session.
 //! - `test-haptic` → `{}`; one haptic pulse, or an error if the Dial is away
 //! - `dial-input {rotate} | {button}` → `{}`; a fake Dial event, for tests
 //!   without hardware

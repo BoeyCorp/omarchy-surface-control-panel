@@ -8,7 +8,7 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-// Surface accessories: a bar icon with a popup that has a Pen tab and a Dial tab.
+// Surface accessories: a bar icon with a popup that has Pen, Dial, and Touch tabs.
 // The surfaced daemon owns the config; this panel reads and changes it over
 // the socket API (DaemonClient.qml). Battery levels come from BlueZ.
 Panel {
@@ -32,14 +32,24 @@ Panel {
   property var editingCommand: ({})
 
   property string tab: "pen"
-  readonly property var tabOptions: [{ value: "pen", label: "Pen" }, { value: "dial", label: "Dial" }]
+  readonly property var tabOptions: [{ value: "pen", label: "Pen" }, { value: "dial", label: "Dial" }, { value: "touch", label: "Touch" }]
+  readonly property var tabIds: ["pen", "dial", "touch"]
+
+  // The `touch` answer from surfaced. Changes go through pkexec and the helper.
+  property var touch: null
+  property bool touchBusy: false
+  property string touchError: ""
+  readonly property string touchProblem: Model.touchProblem(touch)
+  readonly property bool touchUsable: touch !== null && touch.iptsd_installed === true && touch.helper_installed === true
   // The custom Dial mode was switched on with no command. Show a hint.
   property bool customNeedsCommand: false
 
   // Keyboard cursor over the setting rows of the current tab.
   readonly property var rows: tab === "dial"
     ? ["tab", "dialMode", "dialEnabled", "dialMenu", "dialHaptics", "dialHold"]
-    : ["tab", "output", "orientation", "leftHanded", "click", "double_click", "hold"]
+    : tab === "touch"
+      ? ["tab", "touchscreen", "disable_on_palm", "disable_on_stylus"]
+      : ["tab", "output", "orientation", "leftHanded", "click", "double_click", "hold"]
   property int rowIndex: 0
   property bool cursorActive: false
 
@@ -63,6 +73,21 @@ Panel {
     tab = next
     rowIndex = 0
     customNeedsCommand = false
+    if (next === "touch") refreshTouch()
+  }
+
+  function refreshTouch() {
+    daemon.call("touch", {}, function(result, error) {
+      if (!error) root.touch = result
+    })
+  }
+
+  function setTouch(key) {
+    if (touchBusy || !touchUsable) return
+    touchError = ""
+    touchBusy = true
+    touchProc.command = Model.touchCommand(touch.settings, key)
+    touchProc.running = true
   }
 
   function toggleDialMode(id) {
@@ -141,7 +166,8 @@ Panel {
     }
     if (dy !== 0) rowIndex = Math.max(0, Math.min(rows.length - 1, rowIndex + dy))
     if (dx !== 0 && rows[rowIndex] === "tab") {
-      switchTab(dx > 0 ? "dial" : "pen")
+      var at = tabIds.indexOf(tab)
+      switchTab(tabIds[Math.max(0, Math.min(tabIds.length - 1, at + dx))])
       return
     }
     if (dx !== 0 && rows[rowIndex] === "orientation") {
@@ -153,7 +179,8 @@ Panel {
   function activateRow() {
     if (!cursorActive || !configReady) return
     var row = rows[rowIndex]
-    if (row === "tab") switchTab(tab === "pen" ? "dial" : "pen")
+    if (row === "tab") switchTab(tabIds[(tabIds.indexOf(tab) + 1) % tabIds.length])
+    else if (row === "touchscreen" || row === "disable_on_palm" || row === "disable_on_stylus") setTouch(row)
     else if (row === "dialMode") dialModeDropdown.open()
     else if (row === "dialHold") holdDropdown.open()
     else if (row === "dialEnabled") setDial("enabled", !config.dial.enabled)
@@ -173,12 +200,24 @@ Panel {
     rowIndex = 0
     editingCommand = ({})
     customNeedsCommand = false
+    touchError = ""
     daemon.refresh()
+    if (tab === "touch") refreshTouch()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
   DaemonClient {
     id: daemon
+    onReadyChanged: if (ready && root.tab === "touch") root.refreshTouch()
+  }
+
+  Process {
+    id: touchProc
+    onExited: function(exitCode) {
+      root.touchBusy = false
+      root.touchError = Model.touchExitText(exitCode)
+      root.refreshTouch()
+    }
   }
 
   IpcHandler {
@@ -190,6 +229,7 @@ Panel {
     function toggle(): void { root.toggle() }
     function pen(): void { root.switchTab("pen"); root.open() }
     function dial(): void { root.switchTab("dial"); root.open() }
+    function touch(): void { root.switchTab("touch"); root.open() }
     function status(): string { return Model.tooltip(daemon.ready, root.pen, root.dial) }
   }
 
@@ -223,6 +263,7 @@ Panel {
         if (t === "r" || t === "R") daemon.refresh()
         else if (t === "1") root.switchTab("pen")
         else if (t === "2") root.switchTab("dial")
+        else if (t === "3") root.switchTab("touch")
       }
 
       Flickable {
@@ -324,8 +365,79 @@ Panel {
             foreground: root.foreground
             fontFamily: root.fontFamily
             focusable: false
-            cursorIndex: root.hasCursor("tab") ? (root.tab === "pen" ? 0 : 1) : -1
+            cursorIndex: root.hasCursor("tab") ? root.tabIds.indexOf(root.tab) : -1
             onChanged: function(v) { root.switchTab(v) }
+          }
+
+          Column {
+            id: touchColumn
+            visible: root.configReady && root.tab === "touch"
+            width: parent.width
+            spacing: Style.space(10)
+
+            PanelSectionHeader {
+              text: "TOUCH · TOUCHSCREEN (iptsd)"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Message {
+              visible: text !== ""
+              text: root.touchProblem
+              color: root.touchUsable ? root.dim : root.urgent
+            }
+
+            Message {
+              visible: text !== ""
+              text: root.touchError
+              color: root.urgent
+            }
+
+            Toggle {
+              width: parent.width
+              enabled: root.touchUsable && !root.touchBusy
+              opacity: enabled ? 1 : 0.5
+              label: "Touchscreen"
+              description: "Off: the screen ignores all touch. The pen still works."
+              checked: root.touch !== null && root.touch.settings.touchscreen === true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              hasCursor: root.hasCursor("touchscreen")
+              onClicked: root.setTouch("touchscreen")
+            }
+
+            Toggle {
+              width: parent.width
+              enabled: root.touchUsable && !root.touchBusy
+              opacity: enabled ? 1 : 0.5
+              label: "Palm rejection"
+              description: "Ignore all touch while a palm is on the screen"
+              checked: root.touch !== null && root.touch.settings.disable_on_palm === true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              hasCursor: root.hasCursor("disable_on_palm")
+              onClicked: root.setTouch("disable_on_palm")
+            }
+
+            Toggle {
+              width: parent.width
+              enabled: root.touchUsable && !root.touchBusy
+              opacity: enabled ? 1 : 0.5
+              label: "Off near the pen"
+              description: "Ignore all touch while the pen is near the screen"
+              checked: root.touch !== null && root.touch.settings.disable_on_stylus === true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              hasCursor: root.hasCursor("disable_on_stylus")
+              onClicked: root.setTouch("disable_on_stylus")
+            }
+
+            Message {
+              text: root.touchBusy
+                ? "Waiting for the password dialog…"
+                : "Each change asks for your password, then restarts iptsd. The settings apply to all users of this computer."
+              color: root.dim
+            }
           }
 
           Column {
