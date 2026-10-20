@@ -1,0 +1,10 @@
+[package]
+name = "surface-iptsd-helper"
+description = "Root helper for omarchy-surface: writes the iptsd touchscreen settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+surface-core.workspace = true
+libc.workspace = true

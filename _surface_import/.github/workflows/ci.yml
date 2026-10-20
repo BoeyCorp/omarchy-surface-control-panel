@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  daemon:
+    name: Daemon (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - name: Install Rust
+        working-directory: /
+        run: pacman -Syu --noconfirm --needed rust git
+      - uses: actions/checkout@v4
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
+  plugin:
+    name: Plugin (Model.js tests, manifest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Model.js tests
+        run: node --test test/*.test.mjs
+      - name: Manifest versions match the daemon
+        run: |
+          plugin=$(node -p 'require("./manifest.json").version')
+          daemon=$(sed -n 's/^version = "\(.*\)"/\1/p' daemon/Cargo.toml | head -n1)
+          echo "plugin $plugin, daemon $daemon"
+          test "$plugin" = "$daemon"
+
+  package:
+    name: Package (makepkg, namcap)
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install tools
+        run: pacman -Syu --noconfirm --needed rust git namcap
+      - uses: actions/checkout@v4
+      - name: Build the package from this commit
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ver=$(sed -n 's/^pkgver=//p' packaging/PKGBUILD)
+          build=/tmp/build
+          mkdir -p "$build"
+          cp packaging/PKGBUILD packaging/omarchy-surface.install "$build/"
+          git archive --prefix="omarchy-surface-$ver/" -o "$build/omarchy-surface-$ver.tar.gz" HEAD
+          useradd -m builder
+          chown -R builder "$build"
+          cd "$build"
+          su builder -c "makepkg --nodeps --noconfirm"
+          namcap PKGBUILD
+          namcap ./*.pkg.tar.zst

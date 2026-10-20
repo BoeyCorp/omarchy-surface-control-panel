@@ -1,0 +1,23 @@
+post_install() {
+  cat <<'MSG'
+==> omarchy-surface: do these steps as your own user (not root):
+    1. systemctl --user enable --now surfaced
+    2. omarchy plugin add https://github.com/BoeyCorp/omarchy-surface.git --enable
+    3. omarchy-surface apply
+==> If the Surface Dial is connected now, turn it off and on again.
+    Then the new udev rule gives you access to it.
+MSG
+}
+
+post_upgrade() {
+  echo "==> omarchy-surface: restart the daemon: systemctl --user restart surfaced"
+}
+
+pre_remove() {
+  cat <<'MSG'
+==> omarchy-surface: as your own user, run: systemctl --user disable --now surfaced
+    To remove the panel, run: omarchy plugin remove boeycorp.surface
+    surface.lua stays in ~/.config/hypr. Hyprland ignores the line that loads it
+    if the file is missing.
+MSG
+}
