@@ -1,9 +1,12 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
-import "../components"
 import "../../model/CalendarModel.js" as CalendarModel
 
+// Microsoft 365 Calendar tab.
+// Left: mini month (the shown week is banded) and the selected day's events.
+// Right: a week time grid with coloured event blocks. Tap a block or a row to
+// open the event details popup.
 Item {
   id: root
 
@@ -11,572 +14,938 @@ Item {
 
   property int viewYear: new Date().getFullYear()
   property int viewMonth: new Date().getMonth()
-  property int pomoRemainingSec: 25 * 60
-  property bool pomoRunning: false
 
-  readonly property bool hasDayEvents: root.calendarService && Array.isArray(root.calendarService.selectedDayEvents) && root.calendarService.selectedDayEvents.length > 0
-  readonly property bool hasRecentOrUpcoming: root.calendarService && Array.isArray(root.calendarService.recentOrUpcomingEvents) && root.calendarService.recentOrUpcomingEvents.length > 0
+  readonly property double nowMs: calendarService ? calendarService.nowMs : Date.now()
+  readonly property string todayKey: CalendarModel.dateKeyFromDate(new Date(root.nowMs))
+  readonly property string selectedKey: (calendarService && calendarService.selectedDateKey)
+    ? String(calendarService.selectedDateKey) : root.todayKey
+  readonly property var eventsByDate: calendarService ? calendarService.eventsByDate : ({})
+  readonly property var allEvents: (calendarService && Array.isArray(calendarService.events)) ? calendarService.events : []
+
+  readonly property color fg: Color.foreground
+  readonly property color accentText: Color.accent
+  readonly property color secondaryText: Qt.rgba(fg.r, fg.g, fg.b, 0.72)
+  readonly property color cardColor: Qt.rgba(fg.r, fg.g, fg.b, 0.04)
+  readonly property color cardBorder: Qt.rgba(fg.r, fg.g, fg.b, 0.12)
+  readonly property color gridLine: Qt.rgba(fg.r, fg.g, fg.b, 0.10)
+  readonly property color nowColor: Color.urgent || "#f7768e"
+  readonly property real cardRadius: Math.max(Style.space(10), Style.cornerRadius)
+
+  readonly property real hourHeight: Style.space(56)
+  readonly property real gutterWidth: Style.space(74)
+  readonly property real gridTopPad: Style.space(8)
+  readonly property real dayGap: Style.space(6)
 
   readonly property var monthNames: [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December"
   ]
 
-  readonly property var monthCells: CalendarModel.buildMonthGrid(
-    root.viewYear,
-    root.viewMonth,
-    calendarService ? calendarService.selectedDateKey : "",
-    calendarService ? calendarService.eventsByDate : ({})
-  )
+  // ---------- date helpers ----------
+
+  function dateFromKey(key) {
+    var p = String(key || "").split("-")
+    if (p.length < 3) return new Date()
+    return new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10))
+  }
+
+  function shiftKey(key, days) {
+    var d = dateFromKey(key)
+    return CalendarModel.dateKeyFromDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() + days))
+  }
+
+  function selectDate(key) {
+    if (root.calendarService) root.calendarService.selectedDateKey = key
+  }
+
+  function hourLabel(h) {
+    var hh = h % 12 === 0 ? 12 : h % 12
+    return hh + ":00 " + (h < 12 ? "AM" : "PM")
+  }
+
+  // "8:30 – 10:30 AM" when both ends share AM/PM, else "11:30 AM – 12:30 PM".
+  function compactRange(ev) {
+    if (!ev) return ""
+    if (ev.isAllDay === true) return "All day"
+    var s = String(ev.startText || "")
+    var e = String(ev.endText || "")
+    var sm = s.slice(-2)
+    if (e && s.length > 3 && sm === e.slice(-2) && (sm === "AM" || sm === "PM")) s = s.slice(0, -3)
+    return e ? s + " – " + e : s
+  }
+
+  function initials(name) {
+    var parts = String(name || "").replace(/[<>()]/g, " ").trim().split(/[\s@._-]+/)
+    var out = ""
+    for (var i = 0; i < parts.length && out.length < 2; i++) {
+      if (parts[i]) out += parts[i].charAt(0).toUpperCase()
+    }
+    return out || "?"
+  }
+
+  // Same colour meaning as the Dashboard agenda stripes.
+  function eventColor(ev) {
+    if (!ev) return Color.accent
+    if (ev.isCancelled === true) return root.nowColor
+    var status = String(ev.status || "")
+    if (status === "REMINDER" || ev.source === "local") return "#e0af68"
+    if (status === "TENTATIVE") return "#bb9af7"
+    if (ev.teamsUrl) return "#9ece6a"
+    return Color.accent || "#7aa2f7"
+  }
+
+  // ---------- week model ----------
+
+  readonly property var weekDays: {
+    var sel = dateFromKey(root.selectedKey)
+    var offset = (sel.getDay() + 6) % 7 // Monday = 0
+    var list = []
+    for (var i = 0; i < 7; i++) {
+      var d = new Date(sel.getFullYear(), sel.getMonth(), sel.getDate() - offset + i)
+      var next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)
+      var k = CalendarModel.dateKeyFromDate(d)
+      list.push({
+        key: k,
+        startMs: d.getTime(),
+        endMs: next.getTime(),
+        label: Qt.formatDate(d, "ddd") + " " + d.getDate(),
+        isToday: k === root.todayKey,
+        isSelected: k === root.selectedKey
+      })
+    }
+    return list
+  }
+  readonly property string weekStartKey: weekDays.length ? weekDays[0].key : ""
+
+  readonly property string weekTitle: {
+    if (weekDays.length < 7) return ""
+    var a = new Date(weekDays[0].startMs)
+    var b = new Date(weekDays[6].startMs)
+    if (a.getMonth() === b.getMonth()) return root.monthNames[a.getMonth()] + " " + a.getFullYear()
+    if (a.getFullYear() === b.getFullYear())
+      return Qt.formatDate(a, "MMM") + " – " + Qt.formatDate(b, "MMM") + " " + b.getFullYear()
+    return Qt.formatDate(a, "MMM yyyy") + " – " + Qt.formatDate(b, "MMM yyyy")
+  }
+
+  readonly property string tzLabel: {
+    var mins = -new Date(root.nowMs).getTimezoneOffset()
+    var sign = mins >= 0 ? "+" : "-"
+    var abs = Math.abs(mins)
+    var h = Math.floor(abs / 60)
+    var m = abs % 60
+    return "GMT" + sign + h + (m ? ":" + CalendarModel.pad2(m) : "")
+  }
+
+  // All-day events that touch the shown week (multi-day events included).
+  readonly property var weekAllDay: {
+    var out = []
+    if (weekDays.length < 7) return out
+    var ws = weekDays[0].startMs
+    var we = weekDays[6].endMs
+    for (var i = 0; i < root.allEvents.length; i++) {
+      var ev = root.allEvents[i]
+      if (!ev || ev.isAllDay !== true) continue
+      var s = Number(ev.startMs)
+      var e = Number(ev.endMs) > s ? Number(ev.endMs) : s + 86400000
+      if (e > ws && s < we) out.push(ev)
+    }
+    return out
+  }
+
+  function allDayFor(day) {
+    var out = []
+    for (var i = 0; i < root.weekAllDay.length; i++) {
+      var ev = root.weekAllDay[i]
+      var s = Number(ev.startMs)
+      var e = Number(ev.endMs) > s ? Number(ev.endMs) : s + 86400000
+      if (e > day.startMs && s < day.endMs) out.push(ev)
+    }
+    return out
+  }
+
+  // Timed events for one day, laid out side by side where they overlap.
+  // Returns [{ ev, s, e, col, cols }], with s/e clipped to the day.
+  function layoutDay(day, map) {
+    var m = map || ({})
+    var prevKey = root.shiftKey(day.key, -1)
+    var pool = (Array.isArray(m[day.key]) ? m[day.key] : []).concat(Array.isArray(m[prevKey]) ? m[prevKey] : [])
+    var items = []
+    for (var i = 0; i < pool.length; i++) {
+      var ev = pool[i]
+      if (!ev || ev.isAllDay === true) continue
+      var s = Number(ev.startMs)
+      var e = Number(ev.endMs)
+      if (!(e > s)) e = s + 30 * 60000
+      if (e <= day.startMs || s >= day.endMs) continue
+      items.push({ ev: ev, s: Math.max(s, day.startMs), e: Math.min(e, day.endMs), col: 0, cols: 1 })
+    }
+    items.sort(function(a, b) { return (a.s - b.s) || (b.e - a.e) })
+
+    var out = []
+    var cluster = []
+    var colEnds = []
+    var clusterEnd = -1
+    function flush() {
+      for (var c = 0; c < cluster.length; c++) cluster[c].cols = colEnds.length
+      out = out.concat(cluster)
+      cluster = []
+      colEnds = []
+      clusterEnd = -1
+    }
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j]
+      if (cluster.length && it.s >= clusterEnd) flush()
+      var col = -1
+      for (var k = 0; k < colEnds.length; k++) {
+        if (colEnds[k] <= it.s) { col = k; break }
+      }
+      if (col < 0) { col = colEnds.length; colEnds.push(it.e) } else { colEnds[col] = it.e }
+      it.col = col
+      cluster.push(it)
+      clusterEnd = Math.max(clusterEnd, it.e)
+    }
+    flush()
+    return out
+  }
+
+  // Selected day's events for the sidebar list, sorted by start.
+  readonly property var dayList: {
+    var list = Array.isArray(root.eventsByDate[root.selectedKey]) ? root.eventsByDate[root.selectedKey].slice() : []
+    list.sort(function(a, b) { return (Number(a.startMs) || 0) - (Number(b.startMs) || 0) })
+    return list
+  }
+
+  readonly property var monthCells: CalendarModel.buildMonthGrid(root.viewYear, root.viewMonth, root.selectedKey, root.eventsByDate)
+
+  // ---------- view sync ----------
 
   function syncViewToSelectedDate() {
-    if (!root.calendarService || !root.calendarService.selectedDateKey) return
-    var parts = String(root.calendarService.selectedDateKey).split("-")
-    if (parts.length >= 2) {
-      var y = parseInt(parts[0], 10)
-      var m = parseInt(parts[1], 10) - 1
-      if (!isNaN(y) && !isNaN(m) && m >= 0 && m <= 11) {
-        root.viewYear = y
-        root.viewMonth = m
-      }
-    }
+    var d = dateFromKey(root.selectedKey)
+    root.viewYear = d.getFullYear()
+    root.viewMonth = d.getMonth()
   }
-
-  Connections {
-    target: root.calendarService
-    function onSelectedDateKeyChanged() {
-      root.syncViewToSelectedDate()
-    }
-  }
-
-  onCalendarServiceChanged: root.syncViewToSelectedDate()
-  Component.onCompleted: root.syncViewToSelectedDate()
 
   function prevMonth() {
-    if (viewMonth === 0) {
-      viewMonth = 11
-      viewYear -= 1
-    } else {
-      viewMonth -= 1
-    }
+    if (viewMonth === 0) { viewMonth = 11; viewYear -= 1 } else { viewMonth -= 1 }
   }
 
   function nextMonth() {
-    if (viewMonth === 11) {
-      viewMonth = 0
-      viewYear += 1
-    } else {
-      viewMonth += 1
-    }
+    if (viewMonth === 11) { viewMonth = 0; viewYear += 1 } else { viewMonth += 1 }
   }
 
-  Timer {
-    interval: 1000
-    running: root.pomoRunning
-    repeat: true
-    onTriggered: {
-      if (root.pomoRemainingSec > 0) {
-        root.pomoRemainingSec -= 1
-      } else {
-        root.pomoRunning = false
+  // Scroll the grid to now (this week) or to the first event of the week.
+  function autoScroll() {
+    if (!gridFlick || gridFlick.height <= 0) return
+    var hour = 7.5
+    var today = null
+    for (var i = 0; i < root.weekDays.length; i++) if (root.weekDays[i].isToday) today = root.weekDays[i]
+    if (today) {
+      hour = (root.nowMs - today.startMs) / 3600000 - 1.5
+    } else {
+      var first = 24
+      for (var d = 0; d < root.weekDays.length; d++) {
+        var blocks = root.layoutDay(root.weekDays[d], root.eventsByDate)
+        for (var b = 0; b < blocks.length; b++) {
+          first = Math.min(first, (blocks[b].s - root.weekDays[d].startMs) / 3600000)
+        }
       }
+      if (first < 24) hour = first - 0.5
     }
+    var maxY = Math.max(0, gridFlick.contentHeight - gridFlick.height)
+    gridFlick.contentY = Math.max(0, Math.min(maxY, root.gridTopPad + hour * root.hourHeight))
+    gridFlick.autoScrolled = true
   }
+
+  onSelectedKeyChanged: root.syncViewToSelectedDate()
+  onWeekStartKeyChanged: Qt.callLater(root.autoScroll)
+  onVisibleChanged: if (visible) Qt.callLater(root.autoScroll)
+  Component.onCompleted: {
+    root.syncViewToSelectedDate()
+    Qt.callLater(root.autoScroll)
+  }
+
+  // ---------- small controls ----------
+
+  component CircleButton: Rectangle {
+    id: cb
+    property string glyph: ""
+    signal tapped()
+    implicitWidth: Style.space(32)
+    implicitHeight: Style.space(32)
+    radius: width / 2
+    color: cbArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18) : "transparent"
+    border.width: 1
+    border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.28)
+
+    Text {
+      anchors.centerIn: parent
+      text: cb.glyph
+      color: root.fg
+      font.family: Style.font.family
+      font.pixelSize: Style.font.title
+      font.bold: true
+    }
+
+    MouseArea { id: cbArea; anchors.fill: parent; onClicked: cb.tapped() }
+  }
+
+  component PillButton: Rectangle {
+    id: pb
+    property string label: ""
+    property bool filled: false
+    property color tint: root.fg
+    signal tapped()
+    implicitWidth: pbText.implicitWidth + Style.space(20)
+    implicitHeight: Style.space(32)
+    radius: Style.space(6)
+    color: filled
+      ? (pbArea.pressed ? Qt.darker(tint, 1.2) : tint)
+      : Qt.rgba(tint.r, tint.g, tint.b, pbArea.pressed ? 0.24 : 0.08)
+    border.width: filled ? 0 : 1
+    border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.45)
+
+    Text {
+      id: pbText
+      anchors.centerIn: parent
+      text: pb.label
+      color: pb.filled ? Color.background : pb.tint
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      font.bold: true
+    }
+
+    MouseArea { id: pbArea; anchors.fill: parent; onClicked: pb.tapped() }
+  }
+
+  // ---------- layout ----------
 
   RowLayout {
     anchors.fill: parent
     spacing: Style.space(14)
 
-    // Left: Interactive Month Calendar Matrix
-    Rectangle {
+    // ===== Left sidebar =====
+    ColumnLayout {
       Layout.fillHeight: true
-      Layout.fillWidth: true
-      Layout.preferredWidth: 130
-      radius: Math.max(Style.space(10), Style.cornerRadius)
-      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
-      border.width: 1
-      border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
+      Layout.preferredWidth: Math.round(root.width * 0.3)
+      Layout.maximumWidth: Math.round(root.width * 0.3)
+      spacing: Style.space(14)
 
-      ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Style.space(14)
-        spacing: Style.space(10)
+      // Mini month
+      Rectangle {
+        id: monthCard
+        Layout.fillWidth: true
+        implicitHeight: monthColumn.implicitHeight + Style.space(28)
+        radius: root.cardRadius
+        color: root.cardColor
+        border.width: 1
+        border.color: root.cardBorder
 
-        RowLayout {
-          Layout.fillWidth: true
+        ColumnLayout {
+          id: monthColumn
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(14)
+          spacing: Style.space(6)
 
-          Rectangle {
-            width: Style.space(42)
-            height: Style.space(36)
-            radius: Style.space(6)
-            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.08)
-            Text { anchors.centerIn: parent; text: "\u25c1"; color: Color.foreground; font.pixelSize: Style.font.heading }
-            MouseArea { anchors.fill: parent; onClicked: root.prevMonth() }
-          }
-
-          Text {
+          RowLayout {
             Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: root.monthNames[root.viewMonth] + " " + root.viewYear
-            color: Color.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.title
-            font.bold: true
-          }
+            spacing: Style.space(8)
 
-          Rectangle {
-            width: Style.space(42)
-            height: Style.space(36)
-            radius: Style.space(6)
-            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.08)
-            Text { anchors.centerIn: parent; text: "\u25b7"; color: Color.foreground; font.pixelSize: Style.font.heading }
-            MouseArea { anchors.fill: parent; onClicked: root.nextMonth() }
-          }
-        }
-
-        // Weekday headers
-        GridLayout {
-          Layout.fillWidth: true
-          columns: 7
-          Repeater {
-            model: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
-            delegate: Text {
+            Text {
               Layout.fillWidth: true
-              horizontalAlignment: Text.AlignHCenter
-              text: modelData
-              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+              text: (root.monthNames[root.viewMonth] + " " + root.viewYear).toUpperCase()
+              color: root.accentText
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               font.bold: true
+              elide: Text.ElideRight
+            }
+            CircleButton { glyph: "‹"; onTapped: root.prevMonth() }
+            CircleButton { glyph: "›"; onTapped: root.nextMonth() }
+          }
+
+          Row {
+            Layout.fillWidth: true
+            Layout.topMargin: Style.space(2)
+            Repeater {
+              model: ["M", "T", "W", "T", "F", "S", "S"]
+              delegate: Text {
+                width: monthColumn.width / 7
+                horizontalAlignment: Text.AlignHCenter
+                text: modelData
+                color: root.secondaryText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
             }
           }
-        }
 
-        // 42-Cell Touch Month Matrix
-        GridLayout {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          columns: 7
-          rowSpacing: Style.space(6)
-          columnSpacing: Style.space(6)
+          Column {
+            Layout.fillWidth: true
+            spacing: Style.space(2)
 
-          Repeater {
-            model: root.monthCells
-            delegate: Rectangle {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
-              radius: Style.space(8)
-              color: modelData.isSelected
-                ? Color.accent
-                : (modelData.isToday
-                    ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.2)
-                    : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, modelData.inMonth ? 0.06 : 0.02))
-              border.width: modelData.isToday ? 2 : 1
-              border.color: modelData.isToday
-                ? Color.accent
-                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
-
-              Column {
-                anchors.centerIn: parent
-                spacing: Style.space(3)
-
-                Text {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  text: String(modelData.day)
-                  color: modelData.isSelected
-                    ? Color.background
-                    : (modelData.inMonth ? Color.foreground : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.5))
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: modelData.isToday || modelData.isSelected
+            Repeater {
+              model: 6
+              delegate: Item {
+                id: weekRow
+                readonly property int rowIndex: index
+                readonly property bool isShownWeek: {
+                  for (var c = 0; c < 7; c++) {
+                    var cell = root.monthCells[rowIndex * 7 + c]
+                    if (cell && cell.key === root.weekStartKey) return true
+                  }
+                  return false
                 }
+                width: monthColumn.width
+                height: Style.space(34)
 
+                // Band behind the week that the grid shows.
                 Rectangle {
-                  visible: modelData.eventCount > 0
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  width: Style.space(18)
-                  height: Style.space(5)
-                  radius: Style.space(3)
-                  color: modelData.isSelected
-                    ? Color.background
-                    : (modelData.hasTeams ? "#9ece6a" : Color.accent)
+                  anchors.fill: parent
+                  visible: weekRow.isShownWeek
+                  radius: height / 2
+                  color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
+                  border.width: 1
+                  border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.35)
                 }
-              }
 
-              MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                  if (root.calendarService) root.calendarService.selectedDateKey = modelData.key
+                Row {
+                  anchors.fill: parent
+                  Repeater {
+                    model: 7
+                    delegate: Item {
+                      readonly property var cell: root.monthCells[weekRow.rowIndex * 7 + index]
+                      width: weekRow.width / 7
+                      height: weekRow.height
+
+                      Rectangle {
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width, parent.height) - Style.space(2)
+                        height: width
+                        radius: width / 2
+                        color: (cell && cell.isSelected) ? root.fg : "transparent"
+                        border.width: (cell && cell.isToday && !cell.isSelected) ? 2 : 0
+                        border.color: Color.accent
+                      }
+
+                      Text {
+                        anchors.centerIn: parent
+                        text: cell ? String(cell.day) : ""
+                        color: !cell ? root.fg
+                          : (cell.isSelected ? Color.background
+                            : (cell.inMonth ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)))
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: !!(cell && (cell.isSelected || cell.isToday))
+                      }
+
+                      Rectangle {
+                        visible: !!(cell && cell.eventCount > 0 && !cell.isSelected)
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Style.space(2)
+                        width: Style.space(4)
+                        height: width
+                        radius: width / 2
+                        color: (cell && cell.hasTeams) ? "#9ece6a" : Color.accent
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        onClicked: if (cell) root.selectDate(cell.key)
+                      }
+                    }
+                  }
                 }
               }
             }
           }
         }
       }
+
+      // Selected day's events
+      Rectangle {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        radius: root.cardRadius
+        color: root.cardColor
+        border.width: 1
+        border.color: root.cardBorder
+
+        ColumnLayout {
+          anchors.fill: parent
+          anchors.margins: Style.space(14)
+          spacing: Style.space(8)
+
+          RowLayout {
+            Layout.fillWidth: true
+
+            Text {
+              Layout.fillWidth: true
+              text: root.selectedKey === root.todayKey
+                ? "EVENTS TODAY"
+                : "EVENTS • " + Qt.formatDate(root.dateFromKey(root.selectedKey), "ddd d MMM").toUpperCase()
+              color: root.accentText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              elide: Text.ElideRight
+            }
+            Text {
+              text: root.dayList.length + (root.dayList.length === 1 ? " event" : " events")
+              color: root.secondaryText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          ListView {
+            id: dayListView
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            spacing: Style.space(4)
+            model: root.dayList
+            boundsBehavior: Flickable.StopAtBounds
+
+            delegate: Rectangle {
+              readonly property var ev: modelData
+              readonly property bool past: Number(ev.endMs) <= root.nowMs
+              width: dayListView.width
+              height: Style.space(36)
+              radius: Style.space(6)
+              color: rowArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12) : "transparent"
+              border.width: 1
+              border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
+              opacity: past ? 0.55 : 1
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(8)
+                spacing: Style.space(8)
+
+                Rectangle {
+                  Layout.preferredWidth: Style.space(8)
+                  Layout.preferredHeight: Style.space(8)
+                  radius: width / 2
+                  color: root.eventColor(ev)
+                }
+                Text {
+                  Layout.fillWidth: true
+                  text: String(ev.title || "Untitled Event")
+                  color: root.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.strikeout: ev.isCancelled === true
+                  elide: Text.ElideRight
+                }
+                Text {
+                  text: root.compactRange(ev)
+                  color: root.secondaryText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              MouseArea {
+                id: rowArea
+                anchors.fill: parent
+                onClicked: if (root.calendarService) root.calendarService.showEventDetails(ev)
+              }
+            }
+
+            Text {
+              anchors.centerIn: parent
+              visible: dayListView.count === 0
+              text: "No events on this day."
+              color: root.secondaryText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+            }
+          }
+        }
+      }
     }
 
-    // Right: Day Agenda + Quick Reminder Presets + Focus Timer
+    // ===== Week grid =====
     Rectangle {
-      Layout.fillHeight: true
       Layout.fillWidth: true
-      Layout.preferredWidth: 100
-      radius: Math.max(Style.space(10), Style.cornerRadius)
-      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
+      Layout.fillHeight: true
+      radius: root.cardRadius
+      color: root.cardColor
       border.width: 1
-      border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.12)
+      border.color: root.cardBorder
 
       ColumnLayout {
+        id: mainColumn
         anchors.fill: parent
         anchors.margins: Style.space(14)
         spacing: Style.space(10)
 
+        readonly property real areaWidth: Math.max(0, width - root.gutterWidth)
+        readonly property real colW: Math.max(0, (areaWidth - root.dayGap * 6) / 7)
+
+        // Header: title, sync state, Today, week arrows
         RowLayout {
           Layout.fillWidth: true
-          spacing: Style.space(8)
+          spacing: Style.space(6)
 
           Text {
-            text: "AGENDA \u2022 " + (root.calendarService ? root.calendarService.selectedDateKey : "")
-            color: Color.accent
+            Layout.fillWidth: true
+            text: "MICROSOFT 365 CALENDAR • " + root.weekTitle.toUpperCase()
+            color: root.accentText
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             font.bold: true
+            elide: Text.ElideRight
           }
 
-          Rectangle {
-            id: syncBadge
-            readonly property string stateVal: root.calendarService ? String(root.calendarService.syncState || "unconfigured") : "unconfigured"
-            readonly property color stateColor: {
-              if (stateVal.indexOf("live") !== -1) return "#9ece6a"
-              if (stateVal.indexOf("cached") !== -1) return "#e0af68"
-              return Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
-            }
-            readonly property string displayText: {
-              if (stateVal.indexOf("live") !== -1) return "M365 Connected \u2022 Live"
-              if (stateVal.indexOf("cached") !== -1) return "M365 Cached"
-              return stateVal
-            }
-            height: Style.space(24)
-            implicitWidth: syncBadgeText.implicitWidth + Style.space(12)
-            radius: Style.space(5)
-            color: Qt.rgba(stateColor.r, stateColor.g, stateColor.b, 0.18)
-            border.width: 1
-            border.color: stateColor
-
-            Text {
-              id: syncBadgeText
-              anchors.centerIn: parent
-              text: syncBadge.displayText
-              color: syncBadge.stateColor
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              font.bold: true
+          PillButton {
+            readonly property string stateVal: root.calendarService ? String(root.calendarService.syncState || "idle") : "idle"
+            label: stateVal.indexOf("live") !== -1 ? "● Live • Sync"
+              : (stateVal.indexOf("cached") !== -1 ? "● Cached • Sync" : "● " + stateVal + " • Sync")
+            tint: stateVal.indexOf("live") !== -1 ? "#9ece6a" : (stateVal.indexOf("cached") !== -1 ? "#e0af68" : root.secondaryText)
+            onTapped: if (root.calendarService) root.calendarService.refresh()
+          }
+          PillButton {
+            label: "Today"
+            filled: root.selectedKey !== root.todayKey
+            tint: root.selectedKey !== root.todayKey ? Color.accent : root.fg
+            onTapped: {
+              root.selectDate(root.todayKey)
+              Qt.callLater(root.autoScroll)
             }
           }
+          CircleButton { glyph: "‹"; onTapped: root.selectDate(root.shiftKey(root.selectedKey, -7)) }
+          CircleButton { glyph: "›"; onTapped: root.selectDate(root.shiftKey(root.selectedKey, 7)) }
+        }
 
-          Item { Layout.fillWidth: true }
+        // Day pills
+        Item {
+          Layout.fillWidth: true
+          Layout.preferredHeight: Style.space(40)
 
-          Rectangle {
-            height: Style.space(28)
-            implicitWidth: pasteBtnText.implicitWidth + Style.space(14)
-            radius: Style.space(6)
-            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, pasteMouse.pressed ? 0.3 : 0.16)
-            border.width: 1
-            border.color: Color.accent
+          Text {
+            width: root.gutterWidth - Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignRight
+            text: root.tzLabel
+            color: root.secondaryText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
 
-            Text {
-              id: pasteBtnText
-              anchors.centerIn: parent
-              text: "Paste M365 ICS URL from Clipboard"
-              color: Color.foreground
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              font.bold: true
-            }
+          Row {
+            x: root.gutterWidth
+            height: parent.height
+            spacing: root.dayGap
 
-            MouseArea {
-              id: pasteMouse
-              anchors.fill: parent
-              onClicked: {
-                if (!root.calendarService) return
-                if (typeof root.calendarService.pasteIcsUrlFromClipboard === "function") {
-                  root.calendarService.pasteIcsUrlFromClipboard()
-                } else if (typeof root.calendarService.refresh === "function") {
-                  root.calendarService.refresh()
+            Repeater {
+              model: root.weekDays
+              delegate: Rectangle {
+                width: mainColumn.colW
+                height: parent.height
+                radius: Style.space(8)
+                color: modelData.isSelected ? root.fg
+                  : (pillArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14) : Color.background)
+                border.width: modelData.isToday && !modelData.isSelected ? 2 : 1
+                border.color: modelData.isToday && !modelData.isSelected ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
+
+                Text {
+                  anchors.centerIn: parent
+                  text: modelData.label
+                  color: modelData.isSelected ? Color.background : (modelData.isToday ? Color.accent : root.fg)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.bold: modelData.isSelected || modelData.isToday
                 }
+
+                MouseArea { id: pillArea; anchors.fill: parent; onClicked: root.selectDate(modelData.key) }
               }
             }
           }
+        }
 
-          Rectangle {
-            width: Style.space(76)
-            height: Style.space(28)
-            radius: Style.space(6)
-            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
-            border.width: 1
-            border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.2)
-            Text {
-              anchors.centerIn: parent
-              text: "Sync M365"
-              color: Color.foreground
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-            MouseArea {
-              anchors.fill: parent
-              onClicked: if (root.calendarService) root.calendarService.refresh()
-            }
+        // All-day strip (only when the week has all-day events)
+        Item {
+          Layout.fillWidth: true
+          Layout.preferredHeight: Style.space(26)
+          visible: root.weekAllDay.length > 0
+
+          Text {
+            width: root.gutterWidth - Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignRight
+            text: "All day"
+            color: root.secondaryText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
           }
-        }
 
-        // Header for fallback recent/upcoming events
-        Text {
-          Layout.fillWidth: true
-          visible: !root.hasDayEvents && root.hasRecentOrUpcoming
-          text: "No events on selected date \u2014 Recent & Upcoming M365 Events (Tap to jump):"
-          color: "#e0af68"
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          font.bold: true
-          wrapMode: Text.WordWrap
-        }
+          Row {
+            x: root.gutterWidth
+            height: parent.height
+            spacing: root.dayGap
 
-        ListView {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          clip: true
-          spacing: Style.space(6)
-          model: root.hasDayEvents
-            ? root.calendarService.selectedDayEvents
-            : (root.hasRecentOrUpcoming ? root.calendarService.recentOrUpcomingEvents : [])
-
-          delegate: Column {
-            id: delegateRoot
-            width: ListView.view ? ListView.view.width : parent.width
-            spacing: Style.space(3)
-
-            // When displaying fallback recent/upcoming events, show date and tap-to-jump indicator
-            Item {
-              visible: !root.hasDayEvents
-              width: parent.width
-              height: Style.space(22)
-
-              RowLayout {
-                anchors.fill: parent
-                spacing: Style.space(6)
+            Repeater {
+              model: root.weekDays
+              delegate: Item {
+                readonly property var items: root.allDayFor(modelData)
+                width: mainColumn.colW
+                height: parent.height
 
                 Rectangle {
-                  height: Style.space(20)
-                  implicitWidth: dateBadgeText.implicitWidth + Style.space(10)
-                  radius: Style.space(4)
-                  color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.18)
-                  border.width: 1
-                  border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.4)
+                  anchors.fill: parent
+                  visible: parent.items.length > 0
+                  radius: Style.space(6)
+                  color: root.eventColor(parent.items[0])
 
                   Text {
-                    id: dateBadgeText
-                    anchors.centerIn: parent
-                    text: String((modelData && modelData.dateKey) || "") + " \u2022 " + String((modelData && modelData.startText) || "")
-                    color: Color.accent
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(8)
+                    anchors.rightMargin: Style.space(8)
+                    verticalAlignment: Text.AlignVCenter
+                    text: parent.parent.items.length > 0
+                      ? String(parent.parent.items[0].title || "") + (parent.parent.items.length > 1 ? "  +" + (parent.parent.items.length - 1) : "")
+                      : ""
+                    color: Color.background
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                     font.bold: true
+                    elide: Text.ElideRight
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    onClicked: if (root.calendarService) root.calendarService.showEventDetails(parent.parent.items[0])
                   }
                 }
+              }
+            }
+          }
+        }
 
+        // Time grid
+        Flickable {
+          id: gridFlick
+          property bool autoScrolled: false
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          clip: true
+          contentWidth: width
+          contentHeight: root.gridTopPad * 2 + 24 * root.hourHeight
+          boundsBehavior: Flickable.StopAtBounds
+          onHeightChanged: if (!autoScrolled && height > 0) root.autoScroll()
+
+          Item {
+            width: gridFlick.width
+            height: gridFlick.contentHeight
+
+            // Hour lines and labels
+            Repeater {
+              model: 25
+              delegate: Item {
+                y: root.gridTopPad + index * root.hourHeight
+                width: parent.width
+                height: 1
+
+                Rectangle {
+                  x: root.gutterWidth - Style.space(6)
+                  width: parent.width - x
+                  height: 1
+                  color: root.gridLine
+                }
                 Text {
-                  text: "Tap to jump"
-                  color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
+                  visible: index < 24
+                  width: root.gutterWidth - Style.space(12)
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  text: root.hourLabel(index)
+                  color: root.secondaryText
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
                 }
-
-                Item { Layout.fillWidth: true }
               }
+            }
 
-              MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                  if (root.calendarService) {
-                    if (typeof root.calendarService.jumpToEventDate === "function") {
-                      root.calendarService.jumpToEventDate(modelData)
-                    } else if (modelData && modelData.dateKey) {
-                      root.calendarService.selectedDateKey = String(modelData.dateKey)
+            // Half-hour lines
+            Repeater {
+              model: 24
+              delegate: Rectangle {
+                x: root.gutterWidth
+                y: root.gridTopPad + (index + 0.5) * root.hourHeight
+                width: parent.width - x
+                height: 1
+                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.04)
+              }
+            }
+
+            // Day columns with event blocks
+            Row {
+              x: root.gutterWidth
+              height: parent.height
+              spacing: root.dayGap
+
+              Repeater {
+                model: root.weekDays
+                delegate: Item {
+                  id: dayCol
+                  readonly property var day: modelData
+                  readonly property var blocks: root.layoutDay(day, root.eventsByDate)
+                  width: mainColumn.colW
+                  height: parent.height
+
+                  Rectangle {
+                    anchors.fill: parent
+                    visible: dayCol.day.isSelected
+                    radius: Style.space(6)
+                    color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.035)
+                  }
+
+                  Repeater {
+                    model: dayCol.blocks
+                    delegate: Rectangle {
+                      id: block
+                      readonly property var ev: modelData.ev
+                      readonly property color tint: root.eventColor(ev)
+                      readonly property real slotW: dayCol.width / Math.max(1, modelData.cols)
+                      readonly property var people: Array.isArray(ev.attendees) ? ev.attendees : []
+                      x: modelData.col * slotW
+                      y: root.gridTopPad + (modelData.s - dayCol.day.startMs) / 3600000 * root.hourHeight + 1
+                      width: Math.max(Style.space(12), slotW - Style.space(4))
+                      height: Math.max(Style.space(20), (modelData.e - modelData.s) / 3600000 * root.hourHeight - Style.space(2))
+                      // Smaller corners on narrow or short blocks, so they stay rectangles.
+                      radius: Math.min(Style.space(6), width / 4, height / 4)
+                      color: blockArea.pressed ? Qt.darker(tint, 1.15) : tint
+                      opacity: Number(ev.endMs) <= root.nowMs ? 0.5 : 1
+                      clip: true
+
+                      ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: block.height < Style.space(36) ? Style.space(3) : Style.space(6)
+                        anchors.leftMargin: block.width < Style.space(60) ? Style.space(4) : Style.space(8)
+                        anchors.rightMargin: block.width < Style.space(60) ? Style.space(2) : Style.space(6)
+                        spacing: 1
+
+                        Text {
+                          Layout.fillWidth: true
+                          text: String(block.ev.title || "Untitled Event")
+                          color: Color.background
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                          font.bold: true
+                          font.strikeout: block.ev.isCancelled === true
+                          wrapMode: Text.WordWrap
+                          maximumLineCount: block.height < Style.space(60) ? 1 : 3
+                          elide: Text.ElideRight
+                        }
+                        Text {
+                          Layout.fillWidth: true
+                          visible: block.height >= Style.space(36)
+                          text: root.compactRange(block.ev)
+                          color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.85)
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                        }
+                        Item { Layout.fillHeight: true }
+
+                        // Attendee initials, like avatars
+                        Row {
+                          visible: block.people.length > 0 && block.height >= Style.space(90)
+                          spacing: -Style.space(4)
+                          Repeater {
+                            model: block.people.slice(0, 3)
+                            delegate: Rectangle {
+                              width: Style.space(20)
+                              height: width
+                              radius: width / 2
+                              color: Color.background
+                              border.width: 1
+                              border.color: block.tint
+                              Text {
+                                anchors.centerIn: parent
+                                text: root.initials(modelData.name || modelData.email)
+                                color: block.tint
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption
+                                font.bold: true
+                              }
+                            }
+                          }
+                          Text {
+                            visible: block.people.length > 3
+                            leftPadding: Style.space(6)
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "+" + (block.people.length - 3)
+                            color: Color.background
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            font.bold: true
+                          }
+                        }
+                      }
+
+                      MouseArea {
+                        id: blockArea
+                        anchors.fill: parent
+                        onClicked: if (root.calendarService) root.calendarService.showEventDetails(block.ev)
+                      }
+                    }
+                  }
+
+                  // Current time line
+                  Item {
+                    visible: dayCol.day.isToday
+                    y: root.gridTopPad + (root.nowMs - dayCol.day.startMs) / 3600000 * root.hourHeight
+                    width: parent.width
+                    height: 1
+                    z: 10
+
+                    Rectangle {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: parent.width
+                      height: 2
+                      color: root.nowColor
+                    }
+                    Rectangle {
+                      anchors.verticalCenter: parent.verticalCenter
+                      x: -width / 2
+                      width: Style.space(8)
+                      height: width
+                      radius: width / 2
+                      color: root.nowColor
                     }
                   }
                 }
               }
             }
 
-            Item {
-              width: parent.width
-              height: itemCard.implicitHeight
-
-              AgendaItemCard {
-                id: itemCard
-                anchors.fill: parent
-                eventData: modelData
-                onOpenClicked: function(ev) {
-                  if (root.calendarService) root.calendarService.showEventDetails(ev)
-                }
-                onJoinClicked: function(url) {
-                  if (root.calendarService) root.calendarService.joinTeamsMeeting(url)
-                }
-                onDeleteClicked: function(eventId) {
-                  if (!root.calendarService) return
-                  if (typeof root.calendarService.deleteEvent === "function") {
-                    root.calendarService.deleteEvent(eventId)
-                  } else if (typeof root.calendarService.deleteLocalEvent === "function") {
-                    root.calendarService.deleteLocalEvent(eventId)
-                  } else if (typeof root.calendarService.removeLocalEvent === "function") {
-                    root.calendarService.removeLocalEvent(eventId)
-                  }
-                }
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                enabled: !root.hasDayEvents
-                z: -1
-                onClicked: {
-                  if (root.calendarService) {
-                    if (typeof root.calendarService.jumpToEventDate === "function") {
-                      root.calendarService.jumpToEventDate(modelData)
-                    } else if (modelData && modelData.dateKey) {
-                      root.calendarService.selectedDateKey = String(modelData.dateKey)
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          Text {
-            anchors.centerIn: parent
-            visible: parent.count === 0
-            text: "No events on this date."
-            color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-          }
-        }
-
-        // One-Tap Quick Event / Reminder Creators
-        Text {
-          text: "ONE-TAP REMINDER / BLOCK"
-          color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          font.bold: true
-        }
-
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(6)
-
-          Repeater {
-            model: [
-              { label: "+15m Standup", offset: 15, dur: 15 },
-              { label: "+30m Focus", offset: 30, dur: 30 },
-              { label: "+1h Sync", offset: 60, dur: 45 }
-            ]
-            delegate: Rectangle {
-              Layout.fillWidth: true
-              height: Style.space(38)
-              radius: Style.space(6)
-              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.08)
-              border.width: 1
-              border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.16)
-
-              Text {
-                anchors.centerIn: parent
-                text: modelData.label
-                color: Color.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                  if (root.calendarService)
-                    root.calendarService.addQuickEvent(modelData.label, modelData.offset, modelData.dur)
-                }
-              }
-            }
-          }
-        }
-
-        // Touch Pomodoro Focus Timer
-        Rectangle {
-          Layout.fillWidth: true
-          height: Style.space(58)
-          radius: Style.space(8)
-          color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.12)
-          border.width: 1
-          border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.35)
-
-          RowLayout {
-            anchors.fill: parent
-            anchors.margins: Style.space(10)
-            spacing: Style.space(10)
-
-            Column {
-              Layout.fillWidth: true
-              Text {
-                text: "DEEP WORK TIMER"
-                color: Color.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-              Text {
-                text: CalendarModel.pad2(Math.floor(root.pomoRemainingSec / 60)) + ":"
-                  + CalendarModel.pad2(root.pomoRemainingSec % 60)
-                color: Color.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.title
-                font.bold: true
-              }
-            }
-
+            // Current time label in the gutter (this week only)
             Rectangle {
-              width: Style.space(72)
-              height: Style.space(36)
-              radius: Style.space(6)
-              color: Color.accent
+              readonly property var today: {
+                for (var i = 0; i < root.weekDays.length; i++) if (root.weekDays[i].isToday) return root.weekDays[i]
+                return null
+              }
+              visible: !!today
+              x: Style.space(4)
+              y: today ? root.gridTopPad + (root.nowMs - today.startMs) / 3600000 * root.hourHeight - height / 2 : 0
+              z: 11
+              width: root.gutterWidth - Style.space(8)
+              height: Style.space(18)
+              radius: Style.space(4)
+              color: root.nowColor
+
               Text {
                 anchors.centerIn: parent
-                text: root.pomoRunning ? "Pause" : "Start"
+                text: Qt.formatTime(new Date(root.nowMs), "h:mm AP")
                 color: Color.background
                 font.family: Style.font.family
-                font.pixelSize: Style.font.body
+                font.pixelSize: Style.font.caption
                 font.bold: true
-              }
-              MouseArea {
-                anchors.fill: parent
-                onClicked: root.pomoRunning = !root.pomoRunning
-              }
-            }
-
-            Rectangle {
-              width: Style.space(64)
-              height: Style.space(36)
-              radius: Style.space(6)
-              color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
-              Text {
-                anchors.centerIn: parent
-                text: "25m"
-                color: Color.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-              }
-              MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                  root.pomoRunning = false
-                  root.pomoRemainingSec = 25 * 60
-                }
               }
             }
           }

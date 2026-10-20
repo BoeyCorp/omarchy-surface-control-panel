@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from scripts.m365_calendar import (
     add_local_event,
+    body_from_source,
     delete_local_event,
     extract_meeting_url,
     load_local_events,
@@ -24,6 +25,7 @@ from scripts.m365_calendar import (
     paste_ics_from_clipboard,
     snappy_decompress,
     unfold_ics_lines,
+    unwrap_redirect_url,
 )
 
 
@@ -103,6 +105,99 @@ END:VCALENDAR
         self.assertEqual(len(events), 3)
         dates = [e["dateKey"] for e in events]
         self.assertEqual(dates, ["2026-10-19", "2026-10-21", "2026-10-23"])
+
+    def test_tzid_windows_and_utc_zones(self) -> None:
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:tzid-sydney
+SUMMARY:Sydney Meeting
+DTSTART;TZID=AUS Eastern Standard Time:20260811T130000
+DTEND;TZID=AUS Eastern Standard Time:20260811T133000
+END:VEVENT
+BEGIN:VEVENT
+UID:tzid-utc
+SUMMARY:UTC Reminder
+DTSTART;TZID=UTC:20261018T052129
+DTEND;TZID=UTC:20261018T054129
+END:VEVENT
+END:VCALENDAR
+"""
+        perth = dt.timezone(dt.timedelta(hours=8))
+        start = dt.datetime(2026, 8, 1, 0, 0, tzinfo=perth)
+        end = dt.datetime(2026, 10, 31, 23, 59, tzinfo=perth)
+        events = {e["title"]: e for e in parse_ics_events(ics, start, end)}
+
+        # 13:00 Sydney (UTC+10 in August) is 11:00 in Perth.
+        self.assertEqual(events["Sydney Meeting"]["startText"], "11:00 AM")
+        # 05:21 UTC is 13:21 in Perth.
+        self.assertEqual(events["UTC Reminder"]["startText"], "1:21 PM")
+
+    def test_tzid_weekly_recurrence_keeps_wall_clock_across_dst(self) -> None:
+        # Sydney starts DST on Sun 4 Oct 2026. A 9:00 Sydney meeting moves
+        # from 7:00 to 6:00 in Perth, which has no DST.
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:tzid-weekly
+SUMMARY:Weekly Sydney
+DTSTART;TZID=AUS Eastern Standard Time:20260928T090000
+DTEND;TZID=AUS Eastern Standard Time:20260928T093000
+RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2
+END:VEVENT
+END:VCALENDAR
+"""
+        perth = dt.timezone(dt.timedelta(hours=8))
+        start = dt.datetime(2026, 9, 1, 0, 0, tzinfo=perth)
+        end = dt.datetime(2026, 10, 31, 23, 59, tzinfo=perth)
+        events = parse_ics_events(ics, start, end)
+
+        self.assertEqual([e["dateKey"] for e in events], ["2026-09-28", "2026-10-05"])
+        self.assertEqual([e["startText"] for e in events], ["7:00 AM", "6:00 AM"])
+
+    def test_plain_body_links_use_display_name(self) -> None:
+        text = (
+            "Join Microsoft Teams Meeting<https://teams.microsoft.com/l/meetup-join/abc?x=1&y=2>\n"
+            "Learn more<https://www.google.com/url?q=https%3A%2F%2Faka.ms%2FJoinTeamsMeeting&sa=D>\n"
+            "Docs: https://example.com/page."
+        )
+        plain, rich = body_from_source(text)
+        self.assertEqual(plain, "Join Microsoft Teams Meeting\nLearn more\nDocs: example.com/page.")
+        self.assertIn(
+            '<a href="https://teams.microsoft.com/l/meetup-join/abc?x=1&amp;y=2">Join Microsoft Teams Meeting</a><br>',
+            rich,
+        )
+        # Google redirect is removed.
+        self.assertIn('<a href="https://aka.ms/JoinTeamsMeeting">Learn more</a>', rich)
+        # Bare URL is linked; the trailing full stop stays outside the link.
+        self.assertIn('Docs: <a href="https://example.com/page">example.com/page</a>.', rich)
+
+    def test_html_body_links_and_escaping(self) -> None:
+        source = (
+            "<html><head><style>p{color:red}</style></head><body>"
+            "<p>Agenda &amp; notes: <a href=\"https://contoso.com/a?b=1&amp;c=2\">Project <b>Plan</b></a></p>"
+            "<div>Line&nbsp;two<br>1 &lt; 2</div>"
+            "<a href=\"javascript:alert(1)\">bad</a>"
+            "</body></html>"
+        )
+        plain, rich = body_from_source(source, is_html=True)
+        self.assertEqual(plain, "Agenda & notes: Project Plan\nLine two\n1 < 2\nbad")
+        self.assertIn('Agenda &amp; notes: <a href="https://contoso.com/a?b=1&amp;c=2">Project Plan</a>', rich)
+        self.assertIn("1 &lt; 2", rich)
+        self.assertNotIn("javascript", rich)
+
+    def test_double_escaped_href(self) -> None:
+        source = '<a href="https://teams.microsoft.com/meetingOptions/?a=1&amp;amp;b=2">Meeting Options</a>'
+        _, rich = body_from_source(source, is_html=True)
+        self.assertIn('href="https://teams.microsoft.com/meetingOptions/?a=1&amp;b=2"', rich)
+        self.assertNotIn("color:red", rich)
+
+    def test_unwrap_redirect_url(self) -> None:
+        self.assertEqual(
+            unwrap_redirect_url("https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com%2Fx&data=1"),
+            "https://example.com/x",
+        )
+        self.assertEqual(unwrap_redirect_url("https://example.com/y"), "https://example.com/y")
 
     def test_exdate_exclusions(self) -> None:
         ics = """BEGIN:VCALENDAR
@@ -441,6 +536,34 @@ console.log("CalendarModel.js tests passed!");
         self.assertEqual(res["source"], "m365")
         self.assertFalse(res["isAllDay"])
         self.assertEqual(res["organizer"], "Satya Nadella")
+
+    def test_normalize_m365_rest_item_attendees_and_html_body(self) -> None:
+        tz = dt.timezone(dt.timedelta(hours=8))
+        item = {
+            "Id": "rest-evt-002",
+            "Subject": "Partner Sync",
+            "Start": {"DateTime": "2026-10-18T02:00:00Z", "TimeZone": "UTC"},
+            "End": {"DateTime": "2026-10-18T02:30:00Z", "TimeZone": "UTC"},
+            "ShowAs": "Tentative",
+            "BodyPreview": "Join the meeting",
+            "Body": {
+                "ContentType": "HTML",
+                "Content": '<p><a href="https://teams.microsoft.com/l/meetup-join/xyz?a=1&amp;b=2">Join Microsoft Teams Meeting</a></p>',
+            },
+            "Attendees": [
+                {"EmailAddress": {"Name": "Ann", "Address": "ann@example.com"}, "Type": "Required",
+                 "Status": {"Response": "Accepted"}},
+            ],
+        }
+        res = normalize_m365_rest_item(item, tz)
+        assert res is not None
+        # The attendee status must not replace the event status.
+        self.assertEqual(res["status"], "TENTATIVE")
+        self.assertEqual(res["attendees"][0]["response"], "Accepted")
+        # The Teams link in the body becomes the join URL.
+        self.assertEqual(res["teamsUrl"], "https://teams.microsoft.com/l/meetup-join/xyz?a=1&b=2")
+        self.assertEqual(res["body"], "Join Microsoft Teams Meeting")
+        self.assertIn(">Join Microsoft Teams Meeting</a>", res["bodyHtml"])
 
     def test_normalize_m365_rest_item_all_day_and_statuses(self) -> None:
         """Test normalize_m365_rest_item with all-day events and various status codes."""

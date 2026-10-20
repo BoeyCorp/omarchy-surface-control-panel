@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -26,8 +27,10 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 # Meeting join URL patterns: Microsoft Teams, Zoom, Google Meet
 MEETING_URL_PATTERNS = [
@@ -282,7 +285,7 @@ def normalize_m365_rest_item(
             return parsed.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=local_tz)
         if tz_name.upper() == "UTC" or s.endswith("Z"):
             return parsed.replace(tzinfo=dt.timezone.utc).astimezone(local_tz)
-        return parsed.replace(tzinfo=local_tz)
+        return parsed.replace(tzinfo=resolve_tzid(tz_name) or local_tz).astimezone(local_tz)
 
     start_dt = _parse_iso(start_str, start_tz_name, is_all_day)
     if not start_dt:
@@ -336,20 +339,23 @@ def normalize_m365_rest_item(
         if not isinstance(att, dict):
             continue
         addr = att.get("EmailAddress") or att.get("emailAddress") or {}
-        status = att.get("Status") or att.get("status") or {}
+        att_status = att.get("Status") or att.get("status") or {}
         attendees.append({
             "name": str(addr.get("Name") or addr.get("name") or addr.get("Address") or addr.get("address") or ""),
             "email": str(addr.get("Address") or addr.get("address") or ""),
             "type": str(att.get("Type") or att.get("type") or ""),
-            "response": str(status.get("Response") or status.get("response") or "") if isinstance(status, dict) else "",
+            "response": str(att_status.get("Response") or att_status.get("response") or "") if isinstance(att_status, dict) else "",
         })
 
     raw_body = item.get("Body") or item.get("body") or {}
     body_text = str(raw_body.get("Content") or raw_body.get("content") or "") if isinstance(raw_body, dict) else ""
+    body_type = str(raw_body.get("ContentType") or raw_body.get("contentType") or "") if isinstance(raw_body, dict) else ""
+    body_is_html = body_type.lower() == "html"
     response_obj = item.get("ResponseStatus") or item.get("responseStatus") or {}
     event_type = str(item.get("Type") or item.get("type") or "")
     details = {
-        "body": body_text or body_preview,
+        "body": "" if body_is_html else (body_text or body_preview),
+        "bodyHtmlSource": body_text if body_is_html else "",
         "organizerEmail": organizer_email,
         "attendees": attendees,
         "categories": [str(c) for c in (item.get("Categories") or item.get("categories") or [])],
@@ -417,7 +423,7 @@ def fetch_omaoutlook_m365_events(
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/json",
-                    "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="text"',
+                    "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="html"',
                 },
             )
             with urllib.request.urlopen(req, timeout=6) as resp:
@@ -533,7 +539,82 @@ def parse_organizer(key_part: str, val_part: str) -> str:
     return unescape_ics_text(clean_val)
 
 
-def parse_ics_datetime(raw_val: str, local_tz: dt.tzinfo) -> dt.datetime | None:
+# Outlook ICS feeds name zones with Windows IDs ("AUS Eastern Standard Time").
+# Map the common ones to IANA names; IANA names are used as they are.
+WINDOWS_TZ = {
+    "UTC": "UTC",
+    "Coordinated Universal Time": "UTC",
+    "GMT Standard Time": "Europe/London",
+    "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "W. Europe Standard Time": "Europe/Berlin",
+    "Romance Standard Time": "Europe/Paris",
+    "Central Europe Standard Time": "Europe/Budapest",
+    "Central European Standard Time": "Europe/Warsaw",
+    "E. Europe Standard Time": "Europe/Chisinau",
+    "FLE Standard Time": "Europe/Kiev",
+    "GTB Standard Time": "Europe/Bucharest",
+    "Russian Standard Time": "Europe/Moscow",
+    "Arabian Standard Time": "Asia/Dubai",
+    "India Standard Time": "Asia/Kolkata",
+    "SE Asia Standard Time": "Asia/Bangkok",
+    "China Standard Time": "Asia/Shanghai",
+    "Singapore Standard Time": "Asia/Singapore",
+    "Taipei Standard Time": "Asia/Taipei",
+    "Tokyo Standard Time": "Asia/Tokyo",
+    "Korea Standard Time": "Asia/Seoul",
+    "W. Australia Standard Time": "Australia/Perth",
+    "Aus Central W. Standard Time": "Australia/Eucla",
+    "AUS Central Standard Time": "Australia/Darwin",
+    "Cen. Australia Standard Time": "Australia/Adelaide",
+    "E. Australia Standard Time": "Australia/Brisbane",
+    "AUS Eastern Standard Time": "Australia/Sydney",
+    "Tasmania Standard Time": "Australia/Hobart",
+    "New Zealand Standard Time": "Pacific/Auckland",
+    "Hawaiian Standard Time": "Pacific/Honolulu",
+    "Alaskan Standard Time": "America/Anchorage",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "US Mountain Standard Time": "America/Phoenix",
+    "Mountain Standard Time": "America/Denver",
+    "Central Standard Time": "America/Chicago",
+    "Eastern Standard Time": "America/New_York",
+    "Atlantic Standard Time": "America/Halifax",
+    "SA Pacific Standard Time": "America/Bogota",
+    "E. South America Standard Time": "America/Sao_Paulo",
+    "South Africa Standard Time": "Africa/Johannesburg",
+}
+
+
+def resolve_tzid(tzid: str) -> dt.tzinfo | None:
+    name = (tzid or "").strip().strip('"')
+    if not name:
+        return None
+    for candidate in (name, WINDOWS_TZ.get(name, "")):
+        if not candidate:
+            continue
+        try:
+            return ZoneInfo(candidate)
+        except Exception:
+            continue
+    return None
+
+
+def tzid_from_params(key_part: str) -> str:
+    match = re.search(r";TZID=(\"[^\"]*\"|[^;:]*)", key_part or "", re.IGNORECASE)
+    return match.group(1).strip('"') if match else ""
+
+
+def parse_ics_datetime(
+    raw_val: str,
+    local_tz: dt.tzinfo,
+    tzid: str = "",
+    convert: bool = True,
+) -> dt.datetime | None:
+    """Parse an ICS DATE or DATE-TIME value.
+
+    A trailing "Z" means UTC. Otherwise the TZID zone applies, and a floating
+    time (no TZID) uses local_tz. With convert=False the result stays in its
+    source zone, so recurrence expansion keeps the source wall-clock time.
+    """
     val = raw_val.strip()
     if not val:
         return None
@@ -554,9 +635,9 @@ def parse_ics_datetime(raw_val: str, local_tz: dt.tzinfo) -> dt.datetime | None:
                 int(time_part[0:2]),
                 int(time_part[2:4]),
                 int(time_part[4:6]) if len(time_part) >= 6 else 0,
-                tzinfo=dt.timezone.utc if is_utc else local_tz,
+                tzinfo=dt.timezone.utc if is_utc else (resolve_tzid(tzid) or local_tz),
             )
-            return parsed.astimezone(local_tz)
+            return parsed.astimezone(local_tz) if convert else parsed
     except Exception:
         return None
     return None
@@ -617,12 +698,18 @@ def build_event_from_props(
         or (len(raw_dtstart) == 8 and raw_dtstart.isdigit())
     )
 
-    dtstart = parse_ics_datetime(raw_dtstart, local_tz)
+    # Keep DTSTART in its own zone so repeats keep their wall-clock time
+    # across DST changes; each occurrence is converted to local_tz below.
+    dtstart = parse_ics_datetime(raw_dtstart, local_tz, tzid_from_params(dtstart_key_part), convert=False)
     if not dtstart:
         return []
 
     raw_dtend = props.get("DTEND", "").strip()
-    dtend = parse_ics_datetime(raw_dtend, local_tz) if raw_dtend else None
+    dtend = (
+        parse_ics_datetime(raw_dtend, local_tz, tzid_from_params(prop_params.get("DTEND", "")), convert=False)
+        if raw_dtend
+        else None
+    )
 
     if is_all_day:
         if not dtend or dtend <= dtstart:
@@ -668,7 +755,7 @@ def build_event_from_props(
             part = item.strip()
             if not part:
                 continue
-            ex_dt = parse_ics_datetime(part, local_tz)
+            ex_dt = parse_ics_datetime(part, local_tz, tzid_from_params(ex_k))
             if ex_dt:
                 excluded_timestamps.add(int(ex_dt.timestamp()))
                 if is_date_val or (len(part) == 8 and part.isdigit()):
@@ -677,7 +764,7 @@ def build_event_from_props(
     def is_excluded(occ: dt.datetime) -> bool:
         if int(occ.timestamp()) in excluded_timestamps:
             return True
-        if occ.strftime("%Y-%m-%d") in excluded_dates:
+        if occ.astimezone(local_tz).strftime("%Y-%m-%d") in excluded_dates:
             return True
         return False
 
@@ -742,8 +829,9 @@ def build_event_from_props(
     occurrences.sort()
 
     results: list[dict[str, Any]] = []
-    for occ_start in occurrences:
-        occ_end = occ_start + duration
+    for occ_src in occurrences:
+        occ_start = occ_src.astimezone(local_tz)
+        occ_end = (occ_src + duration).astimezone(local_tz)
         if occ_end < window_start or occ_start > window_end:
             continue
         results.append(
@@ -769,14 +857,187 @@ def format_clock(value: dt.datetime) -> str:
     return value.strftime("%I:%M %p").lstrip("0")
 
 
-def clean_body(text: str, limit: int = 6000) -> str:
-    """Full event body for the details popup: normalized line breaks, no runs of blank lines."""
-    body = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    body = re.sub(r"[ \t]+\n", "\n", body)
+# ---------- links in event bodies ----------
+#
+# Bodies are turned into a string with link placeholders ("\x00<n>\x00") plus
+# a list of (label, href). From that, the script makes a plain-text body (links
+# show only their label) and a small rich-text body for the popup, where each
+# label is a tappable <a> link.
+
+_LINK_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
+_PLAIN_LINK_RE = re.compile(
+    r"([^\n<>]*?)<((?:https?://|mailto:)[^>\s]+)>"  # Outlook text form: Label<url>
+    r"|(https?://[^\s<>]+)"  # bare URL
+)
+
+
+def unwrap_redirect_url(url: str) -> str:
+    """Return the real target of Google and Outlook Safe Links redirect URLs."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return url
+    host = parsed.netloc.lower()
+    query = urllib.parse.parse_qs(parsed.query)
+    if host.endswith("google.com") and parsed.path == "/url" and query.get("q"):
+        return query["q"][0]
+    if host.endswith("safelinks.protection.outlook.com") and query.get("url"):
+        return query["url"][0]
+    return url
+
+
+def short_url_label(url: str, limit: int = 60) -> str:
+    label = re.sub(r"^(https?://|mailto:)", "", url).rstrip("/")
+    return label if len(label) <= limit else label[: limit - 1] + "\u2026"
+
+
+class _BodyHtmlParser(HTMLParser):
+    BLOCK = {"p", "div", "tr", "li", "ul", "ol", "table", "blockquote", "hr",
+             "h1", "h2", "h3", "h4", "h5", "h6"}
+    SKIP = {"style", "script", "head", "title"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.links: list[tuple[str, str]] = []
+        self.skip = 0
+        self.href = ""
+        self.label: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag == "br":
+            self._emit("\n")
+        elif tag == "a":
+            self.href = str(dict(attrs).get("href") or "")
+            self.label = []
+        elif tag in self.BLOCK:
+            self._block_break()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP:
+            self.skip = max(0, self.skip - 1)
+        elif tag == "a":
+            href, self.href = self.href, ""
+            label = re.sub(r"\s+", " ", "".join(self.label)).strip()
+            if href.startswith(("http://", "https://", "mailto:")):
+                self.parts.append(add_link(self.links, label, href))
+            elif label:
+                self.parts.append(label)
+        elif tag in self.BLOCK:
+            self._block_break()
+
+    def handle_data(self, data: str) -> None:
+        if self.skip:
+            return
+        text = re.sub(r"\s+", " ", data)
+        if self.href:
+            self.label.append(text)
+        else:
+            self._emit(text)
+
+    def _block_break(self) -> None:
+        # Adjacent block tags ("</p><div>") make one line break, not two.
+        if self.href:
+            self.label.append(" ")
+            return
+        for part in reversed(self.parts):
+            tail = part.rstrip(" ")
+            if tail:
+                if not tail.endswith("\n"):
+                    self.parts.append("\n")
+                return
+
+    def _emit(self, text: str) -> None:
+        if self.href:
+            self.label.append(" " if text == "\n" else text)
+        else:
+            self.parts.append(text)
+
+
+def add_link(links: list[tuple[str, str]], label: str, href: str) -> str:
+    # Some senders (for example Google Calendar) escape "&" twice in hrefs.
+    for _ in range(3):
+        if "&amp;" not in href:
+            break
+        href = html.unescape(href)
+    href = unwrap_redirect_url(href)
+    links.append((label or short_url_label(href), href))
+    return f"\x00{len(links) - 1}\x00"
+
+
+def tokenize_html_body(source: str) -> tuple[str, list[tuple[str, str]]]:
+    parser = _BodyHtmlParser()
+    try:
+        parser.feed(source or "")
+        parser.close()
+    except Exception:
+        return re.sub(r"<[^>]+>", " ", source or ""), []
+    return "".join(parser.parts), parser.links
+
+
+def tokenize_plain_body(text: str) -> tuple[str, list[tuple[str, str]]]:
+    links: list[tuple[str, str]] = []
+
+    def repl(match: re.Match[str]) -> str:
+        if match.group(3):
+            url = match.group(3)
+            trail = ""
+            while url and url[-1] in ".,;:!?)]'\"":
+                trail = url[-1] + trail
+                url = url[:-1]
+            return add_link(links, "", url) + trail
+        before, url = match.group(1), match.group(2)
+        # The label is the text just before "<url>". In a long sentence, link
+        # only the words after the last punctuation mark.
+        prefix, label = "", before
+        split = re.search(r"^(.*[.:;!?,)]\s+)(\S.*)$", before)
+        if len(before.strip()) > 60 and split:
+            prefix, label = split.group(1), split.group(2)
+        lead = label[: len(label) - len(label.lstrip())]
+        return prefix + lead + add_link(links, label.strip(), url)
+
+    return _PLAIN_LINK_RE.sub(repl, str(text or "")), links
+
+
+def tidy_tokenized(text: str, limit: int) -> str:
+    body = str(text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+    body = re.sub(r"[ \t]+", " ", body)
+    body = re.sub(r" *\n *", "\n", body)
     body = re.sub(r"\n{3,}", "\n\n", body).strip()
     if len(body) > limit:
-        body = body[: limit - 1].rstrip() + "\u2026"
+        body = re.sub(r"\x00\d*$", "", body[: limit - 1]).rstrip() + "\u2026"
     return body
+
+
+def render_body(text: str, links: list[tuple[str, str]], limit: int = 6000) -> tuple[str, str]:
+    """Return (plain, rich) versions of a tokenized body."""
+    tidy = tidy_tokenized(text, limit)
+
+    def label_of(match: re.Match[str]) -> str:
+        i = int(match.group(1))
+        return links[i][0] if i < len(links) else ""
+
+    plain = _LINK_TOKEN_RE.sub(label_of, tidy)
+
+    out: list[str] = []
+    pos = 0
+    for match in _LINK_TOKEN_RE.finditer(tidy):
+        out.append(html.escape(tidy[pos:match.start()]))
+        i = int(match.group(1))
+        if i < len(links):
+            label, href = links[i]
+            out.append(f'<a href="{html.escape(href, quote=True)}">{html.escape(label)}</a>')
+        pos = match.end()
+    out.append(html.escape(tidy[pos:]))
+    rich = "".join(out).replace("\n", "<br>")
+    return plain, rich
+
+
+def body_from_source(text: str, is_html: bool = False, limit: int = 6000) -> tuple[str, str]:
+    tokens, links = tokenize_html_body(text) if is_html else tokenize_plain_body(text)
+    return render_body(tokens, links, limit)
 
 
 def summarize_description(text: str, limit: int = 240) -> str:
@@ -808,6 +1069,19 @@ def format_event_dict(
     details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     extra = details or {}
+    html_source = str(extra.get("bodyHtmlSource") or "")
+    if html_source:
+        body_plain, body_rich = body_from_source(html_source, is_html=True)
+    else:
+        body_plain, body_rich = body_from_source(str(extra.get("body") or description or ""))
+    _, location_rich = body_from_source(location, limit=500) if "://" in location else ("", "")
+    preview_source = body_from_source(description, limit=2000)[0] if description else body_plain
+    if not teams_url:
+        # Invites from other calendars (for example Google) carry the Teams
+        # join link only in the body.
+        join = re.search(r'href="(https://teams\.microsoft\.com/l/meetup-join/[^"]+)"', body_rich)
+        if join:
+            teams_url = html.unescape(join.group(1))
     return {
         "id": uid,
         "title": title,
@@ -824,9 +1098,12 @@ def format_event_dict(
         "isAllDay": is_all_day,
         "organizer": organizer,
         "webLink": web_link,
-        "description": summarize_description(description),
-        # Full details for the event popup.
-        "body": clean_body(extra.get("body", description)),
+        "description": summarize_description(preview_source),
+        # Full details for the event popup. bodyHtml and locationHtml are
+        # small rich-text strings with <a> links (Qt StyledText).
+        "body": body_plain,
+        "bodyHtml": body_rich,
+        "locationHtml": location_rich,
         "organizerEmail": str(extra.get("organizerEmail") or ""),
         "attendees": list(extra.get("attendees") or []),
         "categories": list(extra.get("categories") or []),

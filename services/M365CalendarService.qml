@@ -264,7 +264,16 @@ Item {
     interval: 15000
     running: true
     repeat: true
-    onTriggered: root.nowMs = Date.now()
+    onTriggered: {
+      root.nowMs = Date.now()
+      // At midnight, move "today" forward. Keep the selection on today if
+      // the user had not picked another date.
+      var key = CalendarModel.dateKeyFromDate(new Date(root.nowMs))
+      if (key !== root.todayKey) {
+        if (root.selectedDateKey === root.todayKey) root.selectedDateKey = key
+        root.todayKey = key
+      }
+    }
   }
 
   Component.onCompleted: root.refresh()

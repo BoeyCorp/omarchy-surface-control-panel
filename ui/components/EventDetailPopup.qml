@@ -18,6 +18,9 @@ Item {
   readonly property var attendees: (ev && Array.isArray(ev.attendees)) ? ev.attendees : []
   readonly property var categories: (ev && Array.isArray(ev.categories)) ? ev.categories : []
   readonly property string bodyText: String((ev && (ev.body || ev.description)) || "")
+  // Rich-text versions from the script: links show their display name only.
+  readonly property string bodyHtml: String((ev && ev.bodyHtml) || "")
+  readonly property string locationHtml: String((ev && ev.locationHtml) || "")
 
   readonly property string whenText: {
     if (!ev) return ""
@@ -67,6 +70,14 @@ Item {
     if (s === "TentativelyAccepted") return "Tentative"
     if (s === "Organizer") return "Organizer"
     return "No response"
+  }
+
+  // Teams join links open in the Teams app; all other links open in the browser.
+  function openLink(url) {
+    var link = String(url || "")
+    if (link === "") return
+    if (link.indexOf("teams.microsoft.com/l/meetup-join") !== -1 && calendarService) calendarService.joinTeamsMeeting(link)
+    else Qt.openUrlExternally(link)
   }
 
   function close() {
@@ -177,7 +188,7 @@ Item {
           Repeater {
             model: [
               { label: "WHEN", value: root.whenText + (root.durationText ? " (" + root.durationText + ")" : "") },
-              { label: "LOCATION", value: String((root.ev && root.ev.location) || "") },
+              { label: "LOCATION", value: String((root.ev && root.ev.location) || ""), rich: root.locationHtml },
               { label: "ORGANIZER", value: root.organizerText },
               { label: "CATEGORIES", value: root.categories.join(", ") }
             ]
@@ -195,7 +206,10 @@ Item {
               }
               Text {
                 Layout.fillWidth: true
-                text: modelData.value
+                text: modelData.rich ? modelData.rich : modelData.value
+                textFormat: modelData.rich ? Text.StyledText : Text.PlainText
+                linkColor: Color.accent
+                onLinkActivated: function(link) { root.openLink(link) }
                 color: Color.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body + 1
@@ -260,12 +274,14 @@ Item {
             }
             Text {
               Layout.fillWidth: true
-              text: root.bodyText !== "" ? root.bodyText : "No description."
-              color: root.bodyText !== "" ? Color.foreground : root.secondaryText
+              text: root.bodyHtml !== "" ? root.bodyHtml : (root.bodyText !== "" ? root.bodyText : "No description.")
+              color: root.bodyText !== "" || root.bodyHtml !== "" ? Color.foreground : root.secondaryText
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               wrapMode: Text.Wrap
-              textFormat: Text.PlainText
+              textFormat: root.bodyHtml !== "" ? Text.StyledText : Text.PlainText
+              linkColor: Color.accent
+              onLinkActivated: function(link) { root.openLink(link) }
             }
           }
         }
