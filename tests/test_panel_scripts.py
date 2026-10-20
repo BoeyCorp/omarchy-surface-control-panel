@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from scripts.agent_hub_status import build_status, classify_process, format_reset_time, running_agents
+from scripts.accessory_models import device_ids, parse_modalias
 from scripts.backlight_watch import read_percent
 
 NOW = dt.datetime(2026, 10, 20, 4, 0, tzinfo=dt.timezone.utc)
@@ -97,3 +98,14 @@ class TestBacklightWatch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAccessoryModels(unittest.TestCase):
+    def test_parse_modalias(self) -> None:
+        info = "Device C0:2C (random)\n\tName: Surface Pen\n\tModalias: usb:v045Ep0921d0030\n"
+        self.assertEqual(parse_modalias(info), {"vendor": "045E", "product": "0921"})
+        self.assertEqual(parse_modalias("\tModalias: bluetooth:v00e0p2407d0300"), {"vendor": "00E0", "product": "2407"})
+        self.assertIsNone(parse_modalias("Device has no modalias"))
+
+    def test_device_ids_rejects_bad_address(self) -> None:
+        self.assertIsNone(device_ids("not-an-address; rm -rf"))

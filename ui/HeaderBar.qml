@@ -193,7 +193,7 @@ Rectangle {
 
       MouseArea {
         anchors.fill: parent
-        onPressed: if (root.surfaceService && typeof root.surfaceService.openSurfaceAccessoryPopup === "function") root.surfaceService.openSurfaceAccessoryPopup()
+        onPressed: if (root.surfaceService) root.surfaceService.showStudio("pen")
       }
     }
 
@@ -225,7 +225,7 @@ Rectangle {
 
       MouseArea {
         anchors.fill: parent
-        onPressed: if (root.surfaceService && typeof root.surfaceService.openSurfaceAccessoryPopup === "function") root.surfaceService.openSurfaceAccessoryPopup()
+        onPressed: if (root.surfaceService) root.surfaceService.showStudio("dial")
       }
     }
 

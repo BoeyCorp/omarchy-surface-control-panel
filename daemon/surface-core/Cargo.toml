@@ -1,0 +1,12 @@
+[package]
+name = "surface-core"
+description = "Shared config, protocol, and Hyprland Lua generator for omarchy-surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true

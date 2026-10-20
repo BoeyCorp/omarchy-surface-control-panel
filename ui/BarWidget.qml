@@ -33,7 +33,9 @@ BarWidget {
       id: iconBtn
       bar: root.bar
       text: "\udb80\udf79"
+      // The Surface accessory status, as the old boeycorp.surface icon showed.
       tooltipText: "Launch Surface Control Panel"
+        + (root.panelService && root.panelService.surfaceService ? "\n" + root.panelService.surfaceService.statusText : "")
 
       onPressed: function(buttonCode) {
         if (buttonCode === Qt.LeftButton && root.panelService && typeof root.panelService.launch === "function") {

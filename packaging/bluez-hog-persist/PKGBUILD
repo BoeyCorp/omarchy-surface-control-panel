@@ -1,0 +1,104 @@
+# Maintainer: Matias Aranda-Hofer <matias@boeycorp.com>
+# Based on the Arch Linux bluez PKGBUILD (Andreas Radke, Robin Candau).
+#
+# The Arch bluez daemon, with three patches for HID over GATT (BLE) devices,
+# and UserspaceHID=persist set in input.conf. The input device of a BLE mouse,
+# dial, or tablet then stays while the device sleeps, so the first input after
+# a wake-up is not lost. See docs/bluez-hog-persist.md.
+#
+# This package replaces only "bluez" (bluetoothd). Keep bluez-utils and
+# bluez-libs from Arch, at the same version.
+
+pkgname=bluez-hog-persist
+_pkgbase=bluez
+pkgver=5.87
+pkgrel=2
+pkgdesc="Daemons for the bluetooth protocol stack (with persistent HID over GATT input devices)"
+url="https://github.com/BoeyCorp/omarchy-surface-control-panel"
+arch=('x86_64')
+license=('GPL-2.0-only')
+depends=('systemd-libs' 'dbus' 'glib2' 'alsa-lib' 'glibc')
+makedepends=('dbus' 'systemd' 'alsa-lib' 'git')
+provides=("bluez=$pkgver")
+conflicts=('bluez')
+backup=(etc/bluetooth/{main,input,network}.conf)
+install=bluez-hog-persist.install
+source=("git+https://github.com/bluez/bluez.git#tag=$pkgver"
+        0001-shared-uhid-Allow-persist-mode-for-all-device-types.patch
+        0002-input-hog-lib-Register-UHID-handlers-again-on-reconn.patch
+        0003-shared-uhid-Keep-only-the-last-request-of-each-repor.patch
+        bluetooth.modprobe)
+b2sums=('9abcc5de17102c1307396627c87cffb5585e1c9b099cfd33d2a682d93f10e48a178fe8651c16ab9bb788d80f603f91db75e9fcadf7b627017202402d4ec396e5'
+        '36f0a7f4ee8580b30f1ddf4bedc5a86193f684b51ea01b6871e77853e97a7014d29f868ada79069e6020bf19e021dae974c6422e2fbe59ae4f74e8474fa7eb08'
+        '8dc34dbd1182eea3465ecced6df480a4e884169b982e66312e497e59260ec0f496753d50ede3ba25c22446f738a818d5ee565b28737fa897ce32658142bdf128'
+        '4a040740f057c284f3c848a5900e78bcd6adad67746fb2170f92cd9164495e41f30e62891273604c57cc382eeb69b7f10fde070e4f008351f3256b7406d943ad'
+        '0ce33d13b796d4ae2fd688b17742b3a3055663b68a352b02720dac82bcfdaa47bf2ee2a034dfb8ef4ddf3f827bc58fe80548730939c2915f64864cea39c10170')
+
+prepare() {
+  cd "$_pkgbase"
+  git apply --verbose "$srcdir"/000[1-3]-*.patch
+  autoreconf -vfi
+}
+
+build() {
+  cd "$_pkgbase"
+  # The bluetoothd options of the Arch package. The tools, the libraries,
+  # obexd, meshd, and the man pages come from the Arch packages, so do not
+  # build them.
+  ./configure \
+          --prefix=/usr \
+          --sysconfdir=/etc \
+          --localstatedir=/var \
+          --libexecdir=/usr/lib \
+          --with-dbusconfdir=/usr/share \
+          --enable-midi \
+          --enable-sixaxis \
+          --enable-experimental \
+          --enable-datafiles \
+          --disable-manpages \
+          --disable-obex \
+          --disable-mesh \
+          --disable-cups \
+          --disable-client \
+          --disable-monitor \
+          --disable-tools
+  make
+}
+
+check() {
+  cd "$_pkgbase"
+  make unit/test-uhid unit/test-hog
+  ./unit/test-uhid
+  ./unit/test-hog
+}
+
+package() {
+  cd "$_pkgbase"
+  make DESTDIR="$srcdir/fakeinstall" install
+
+  local f
+  for f in \
+      etc/bluetooth/main.conf \
+      etc/bluetooth/input.conf \
+      etc/bluetooth/network.conf \
+      usr/lib/bluetooth/bluetoothd \
+      usr/lib/systemd/system/bluetooth.service \
+      usr/share/dbus-1/system-services/org.bluez.service \
+      usr/share/dbus-1/system.d/bluetooth.conf; do
+    install -d "$pkgdir/${f%/*}"
+    cp -a "$srcdir/fakeinstall/$f" "$pkgdir/$f"
+  done
+
+  # Turn on persist mode. The patches have an effect only in this mode.
+  sed -i 's/^#UserspaceHID=true$/UserspaceHID=persist/' "$pkgdir"/etc/bluetooth/input.conf
+  grep -qx 'UserspaceHID=persist' "$pkgdir"/etc/bluetooth/input.conf
+
+  # bluetooth.service wants ConfigurationDirectoryMode=0555
+  chmod 555 "$pkgdir"/etc/bluetooth
+
+  install -dm755 "$pkgdir"/usr/share/doc/$_pkgbase/dbus-apis
+  cp -a doc/*.txt "$pkgdir"/usr/share/doc/$_pkgbase/dbus-apis/
+  install -Dm644 "$srcdir"/bluetooth.modprobe "$pkgdir"/usr/lib/modprobe.d/bluetooth-usb.conf
+  install -dm755 "$pkgdir"/usr/lib/modules-load.d
+  echo "crypto_user" > "$pkgdir"/usr/lib/modules-load.d/bluez.conf
+}

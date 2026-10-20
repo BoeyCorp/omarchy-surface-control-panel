@@ -1,0 +1,20 @@
+_note() {
+  cat <<'EOF'
+==> bluez-hog-persist: restart bluetoothd to use the patched daemon:
+      sudo systemctl restart bluetooth
+==> If you changed /etc/bluetooth/input.conf before, pacman keeps your file
+    and writes input.conf.pacnew. Then set this line yourself:
+      UserspaceHID=persist
+==> This package does not follow Arch bluez updates. When Arch releases a new
+    bluez, rebuild this package, or go back to the Arch package:
+      sudo pacman -S bluez
+EOF
+}
+
+post_install() {
+  _note
+}
+
+post_upgrade() {
+  _note
+}

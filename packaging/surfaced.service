@@ -1,0 +1,16 @@
+[Unit]
+Description=Surface accessories daemon (omarchy-surface)
+Documentation=https://github.com/BoeyCorp/omarchy-surface-control-panel
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/surfaced
+# SIGHUP reads config.toml again after a hand edit.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

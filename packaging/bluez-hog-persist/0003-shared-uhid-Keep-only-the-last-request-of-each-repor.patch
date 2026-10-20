@@ -1,0 +1,74 @@
+From 8c899d5ef5a2ab5bdc3d02b90ed3b3f978068bd3 Mon Sep 17 00:00:00 2001
+From: Matias Aranda-Hofer <matias@boeycorp.com>
+Date: Tue, 20 Oct 2026 10:41:54 +0800
+Subject: [PATCH] shared/uhid: Keep only the last request of each report for
+ replay
+
+bt_uhid_record() keeps each GET_REPORT and SET_REPORT request that the
+kernel sends, and bt_uhid_replay() sends all of them again, one at a
+time, on each reconnection in persist mode. The list never gets shorter,
+so the replay takes longer each time a driver or a hidraw user sends a
+request.
+
+With a Surface Dial, a few resolution requests make the replay take
+0.4-0.7 s. Until the replay is done, the Dial reports rotation with its
+default resolution, so the first input after a wake-up is about 100
+times too large.
+
+Only the last request for each report is necessary to restore the
+state, so drop the earlier requests for the same report.
+---
+ src/shared/uhid.c | 28 ++++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/src/shared/uhid.c b/src/shared/uhid.c
+index 444b91638..83ff285a2 100644
+--- a/src/shared/uhid.c
++++ b/src/shared/uhid.c
+@@ -106,6 +106,19 @@ static struct uhid_replay *uhid_replay_new(void)
+ 	return replay;
+ }
+ 
++static bool match_request(const void *a, const void *b)
++{
++	const struct uhid_event *recorded = a;
++	const struct uhid_event *ev = b;
++
++	if (recorded->type != ev->type)
++		return false;
++
++	/* GET_REPORT and SET_REPORT have rnum and rtype at the same offset */
++	return recorded->u.get_report.rnum == ev->u.get_report.rnum &&
++		recorded->u.get_report.rtype == ev->u.get_report.rtype;
++}
++
+ static int bt_uhid_record(struct bt_uhid *uhid, bool input,
+ 					struct uhid_event *ev)
+ {
+@@ -122,12 +135,19 @@ static int bt_uhid_record(struct bt_uhid *uhid, bool input,
+ 	if (!uhid->replay)
+ 		uhid->replay = uhid_replay_new();
+ 
+-	if (input)
++	if (input) {
+ 		queue_push_tail(uhid->replay->in,
+ 					util_memdup(ev, sizeof(*ev)));
+-	else
+-		queue_push_tail(uhid->replay->out,
+-					util_memdup(ev, sizeof(*ev)));
++		return 0;
++	}
++
++	/* Only the last request for a report is necessary to restore its
++	 * state, so drop the earlier ones. Otherwise the replay grows with each
++	 * request, and the device gets its state back later after each
++	 * reconnection.
++	 */
++	queue_remove_all(uhid->replay->out, match_request, ev, free);
++	queue_push_tail(uhid->replay->out, util_memdup(ev, sizeof(*ev)));
+ 
+ 	return 0;
+ }
+-- 
+2.56.0
+

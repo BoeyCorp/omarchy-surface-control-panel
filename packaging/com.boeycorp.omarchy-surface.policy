@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- omarchy-surface: the Surface panel changes the touchscreen settings of
+     iptsd. The helper writes only /etc/iptsd.d/90-omarchy-surface.conf and
+     restarts iptsd. Install to /usr/share/polkit-1/actions/. -->
+<policyconfig>
+  <vendor>omarchy-surface</vendor>
+  <vendor_url>https://github.com/BoeyCorp/omarchy-surface-control-panel</vendor_url>
+
+  <action id="com.boeycorp.omarchy-surface.iptsd">
+    <description>Change the Surface touchscreen settings</description>
+    <message>Authentication is required to change the touchscreen settings (iptsd).</message>
+    <icon_name>input-tablet</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/omarchy-surface/surface-iptsd-helper</annotate>
+  </action>
+</policyconfig>

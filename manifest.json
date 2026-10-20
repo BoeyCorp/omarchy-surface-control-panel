@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "author": "BoeyCorp & contributors",
   "license": "MIT",
-  "description": "Touch-first desktop app for Microsoft Surface (eDP-1): live Microsoft 365 calendar & Outlook/Teams cockpit, quick system toggles, StreamDeck macro grid, and Surface Pen/Dial studio.",
+  "description": "Touch-first desktop app for Microsoft Surface (eDP-1): live Microsoft 365 calendar & Outlook/Teams cockpit, quick system toggles, StreamDeck macro grid, and the Surface Pen, Dial and touchscreen settings (replaces boeycorp.surface; needs the surfaced daemon, package omarchy-surface).",
   "kinds": [
     "service",
     "bar-widget"
@@ -25,7 +25,8 @@
       "targetMonitor": "eDP-1",
       "targetWorkspace": 10,
       "m365IcsUrl": "",
-      "refreshMinutes": 2
+      "refreshMinutes": 2,
+      "lowBattery": 20
     },
     "schema": [
       {
@@ -57,6 +58,15 @@
         "max": 60,
         "step": 1,
         "defaultValue": 2
+      },
+      {
+        "key": "lowBattery",
+        "type": "integer",
+        "label": "Surface Pen / Dial low battery warning (%)",
+        "min": 5,
+        "max": 50,
+        "step": 5,
+        "defaultValue": 20
       }
     ]
   }

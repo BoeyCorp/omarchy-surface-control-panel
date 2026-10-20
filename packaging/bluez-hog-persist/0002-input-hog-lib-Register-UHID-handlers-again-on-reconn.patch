@@ -1,0 +1,68 @@
+From 0bbff6c2573f69c18f7f3bde08043878278e4751 Mon Sep 17 00:00:00 2001
+From: Matias Aranda-Hofer <matias@boeycorp.com>
+Date: Sun, 18 Oct 2026 14:27:01 +0800
+Subject: [PATCH 2/2] input/hog-lib: Register UHID handlers again on
+ reconnection
+
+With UserspaceHID=persist the UHID device is kept when the device
+disconnects, but bt_hog_detach unregisters the UHID handlers, and
+bt_hog_attach does not register them again when the UHID device
+already exists.
+
+So after a reconnection BlueZ drops all output reports (for example
+keyboard LEDs or haptics), all get and set report requests of the
+driver, and the replay of the recorded requests, as nothing handles
+them.
+
+Register the handlers again before the replay.
+---
+ profiles/input/hog-lib.c | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/profiles/input/hog-lib.c b/profiles/input/hog-lib.c
+index 70a1bdcbf..38c6a6850 100644
+--- a/profiles/input/hog-lib.c
++++ b/profiles/input/hog-lib.c
+@@ -986,6 +986,14 @@ fail:
+ 	report_reply(hog, err, 0, 0, NULL);
+ }
+ 
++static void uhid_register(struct bt_hog *hog)
++{
++	bt_uhid_register(hog->uhid, UHID_START, start_flags, hog);
++	bt_uhid_register(hog->uhid, UHID_OUTPUT, forward_report, hog);
++	bt_uhid_register(hog->uhid, UHID_GET_REPORT, get_report, hog);
++	bt_uhid_register(hog->uhid, UHID_SET_REPORT, set_report, hog);
++}
++
+ static void uhid_create(struct bt_hog *hog, uint8_t *report_map,
+ 							size_t report_map_len)
+ {
+@@ -1013,10 +1021,7 @@ static void uhid_create(struct bt_hog *hog, uint8_t *report_map,
+ 		return;
+ 	}
+ 
+-	bt_uhid_register(hog->uhid, UHID_START, start_flags, hog);
+-	bt_uhid_register(hog->uhid, UHID_OUTPUT, forward_report, hog);
+-	bt_uhid_register(hog->uhid, UHID_GET_REPORT, get_report, hog);
+-	bt_uhid_register(hog->uhid, UHID_SET_REPORT, set_report, hog);
++	uhid_register(hog);
+ 
+ 	DBG("HoG created uHID device");
+ }
+@@ -1751,6 +1756,12 @@ bool bt_hog_attach(struct bt_hog *hog, void *gatt)
+ 				"handle 0x%04x", r->value_handle);
+ 	}
+ 
++	/* bt_hog_detach unregistered the UHID handlers, so register them
++	 * again: without them output, get and set report messages, and the
++	 * replay below, are dropped.
++	 */
++	uhid_register(hog);
++
+ 	/* Attempt to replay get/set report messages since the driver might not
+ 	 * be aware the device has been disconnected in the meantime.
+ 	 */
+-- 
+2.56.0
+
