@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "boeycorp.surface-panel",
   "name": "Surface Control Panel",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "BoeyCorp & contributors",
   "license": "MIT",
   "description": "Touch-first desktop app for Microsoft Surface (eDP-1): live Microsoft 365 calendar & Outlook/Teams cockpit, quick system toggles, StreamDeck macro grid, and the Surface Pen, Dial and touchscreen settings (replaces boeycorp.surface; needs the surfaced daemon, package omarchy-surface).",

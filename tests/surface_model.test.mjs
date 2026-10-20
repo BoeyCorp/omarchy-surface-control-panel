@@ -200,9 +200,10 @@ test("visible arc of a circle at an edge", () => {
 })
 
 test("daemon problem names the fix", () => {
-  assert.match(Model.daemonProblem(false), /AUR package omarchy-surface/)
+  assert.match(Model.daemonProblem(false), /packaging/)
   assert.deepEqual(plain(Model.daemonFixCommand(true)), ["systemctl", "--user", "enable", "--now", "surfaced.service"])
-  assert.equal(Model.daemonFixCommand(false).at(-1), "omarchy-surface")
+  assert.deepEqual(plain(Model.daemonFixCommand(false, "/p/packaging/install-local.sh")),
+    ["omarchy-launch-floating-terminal-with-presentation", "/p/packaging/install-local.sh"])
 })
 
 test("accessoryList merges UPower and BlueZ, marks awake accessories, and sorts connected first", () => {

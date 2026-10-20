@@ -28,11 +28,19 @@ fi
 chmod +x "$REPO_DIR"/scripts/*.py
 
 # The Studio tab (Surface Pen, Dial, touchscreen) needs the surfaced daemon
-# from the omarchy-surface package, built from packaging/PKGBUILD.
-if ! command -v surfaced >/dev/null 2>&1; then
-  echo "[!!] surfaced is not installed. For the Surface Pen, Dial and touch settings, build the package:"
-  echo "     cd $REPO_DIR/packaging && makepkg -si   (or install omarchy-surface from the AUR)"
-  echo "     then: systemctl --user enable --now surfaced && omarchy-surface apply"
+# from the omarchy-surface package. packaging/install-local.sh builds it
+# from this checkout. Pass --with-daemon to do that now.
+chmod +x "$REPO_DIR/packaging/install-local.sh"
+PANEL_VERSION="$(sed -n 's/^pkgver=//p' "$REPO_DIR/packaging/PKGBUILD")"
+DAEMON_VERSION="$(pacman -Q omarchy-surface 2>/dev/null | awk '{print $2}' | sed 's/-[0-9]*$//')"
+if [ "${1:-}" = "--with-daemon" ]; then
+  "$REPO_DIR/packaging/install-local.sh"
+elif ! command -v surfaced >/dev/null 2>&1; then
+  echo "[!!] surfaced is not installed. For the Surface Pen, Dial and touch settings, run:"
+  echo "     $REPO_DIR/packaging/install-local.sh"
+elif [ -n "$DAEMON_VERSION" ] && [ "$DAEMON_VERSION" != "$PANEL_VERSION" ]; then
+  echo "[!!] omarchy-surface $DAEMON_VERSION is installed, and this panel is $PANEL_VERSION. To update it, run:"
+  echo "     $REPO_DIR/packaging/install-local.sh"
 elif ! systemctl --user is-active --quiet surfaced 2>/dev/null; then
   echo "[!!] surfaced is installed but not running: systemctl --user enable --now surfaced"
 fi

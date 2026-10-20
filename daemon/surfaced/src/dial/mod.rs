@@ -11,7 +11,7 @@ use serde_json::json;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use surface_core::config::{Dial, DialMode};
 use surface_core::devices;
 use surface_core::protocol::Event;
@@ -23,6 +23,11 @@ use hw::{EventNode, Haptics};
 /// The Dial reports this many units per turn until surfaced sets the
 /// Resolution Multiplier.
 const DEFAULT_RESOLUTION: i32 = 3600;
+/// Tries to send the resolution report again after a failure. The report
+/// fails with EIO while the Dial is busy or not awake; the Dial then keeps
+/// the resolution from before, so a software divide is wrong.
+const CONFIGURE_RETRIES: u8 = 8;
+const CONFIGURE_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DialStatus {
@@ -166,6 +171,9 @@ struct OpenDial {
     /// or more if it could not.
     units_per_detent: i32,
     remainder: i32,
+    /// After a failed resolution report: when to try again, and the number
+    /// of tries so far.
+    configure_retry: Option<(Instant, u8)>,
     /// When surfaced opened the Dial. Cleared after the first input, which
     /// logs the delay (the Dial wakes from sleep on the first turn).
     opened_at: Option<Instant>,
@@ -198,7 +206,15 @@ impl DialThread {
             if let Some(device) = &self.device {
                 fds.push(pollfd(device.events.fd()));
             }
-            let timeout = self.engine.deadline().map_or(-1, |deadline| {
+            let retry_at = self
+                .device
+                .as_ref()
+                .and_then(|d| d.configure_retry.map(|(at, _)| at));
+            let deadline = match (self.engine.deadline(), retry_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let timeout = deadline.map_or(-1, |deadline| {
                 let left = deadline.saturating_duration_since(Instant::now());
                 // Round up, so the tick does not run 1 ms early and loop.
                 left.as_millis().min(i32::MAX as u128) as i32 + 1
@@ -221,6 +237,14 @@ impl DialThread {
             }
             if fds.get(1).is_some_and(|fd| fd.revents != 0) {
                 self.read_events();
+            }
+            if self
+                .device
+                .as_ref()
+                .and_then(|d| d.configure_retry)
+                .is_some_and(|(at, _)| at <= Instant::now())
+            {
+                self.configure_device();
             }
             let overlay = self.overlays.load(Ordering::Relaxed) > 0;
             let outputs = self.engine.tick(Instant::now(), overlay);
@@ -341,6 +365,7 @@ impl DialThread {
             haptics,
             units_per_detent: 1,
             remainder: 0,
+            configure_retry: None,
             opened_at: Some(opened_at),
         });
         self.configure_device();
@@ -383,11 +408,24 @@ impl DialThread {
             None => Err(std::io::ErrorKind::NotFound.into()),
         };
         device.remainder = 0;
+        let tries = device.configure_retry.map_or(0, |(_, n)| n);
+        device.configure_retry = None;
         device.units_per_detent = match result {
-            Ok(()) => 1,
+            Ok(()) => {
+                if tries > 0 {
+                    eprintln!("surfaced: dial: resolution report sent (try {})", tries + 1);
+                }
+                1
+            }
             Err(e) => {
                 if device.haptics.is_some() {
-                    eprintln!("surfaced: dial: resolution report: {e}");
+                    if tries < CONFIGURE_RETRIES {
+                        eprintln!("surfaced: dial: resolution report: {e}; trying again");
+                        device.configure_retry =
+                            Some((Instant::now() + CONFIGURE_RETRY_DELAY, tries + 1));
+                    } else {
+                        eprintln!("surfaced: dial: resolution report: {e}; giving up");
+                    }
                 }
                 (DEFAULT_RESOLUTION / i32::from(detents)).max(1)
             }
@@ -426,9 +464,11 @@ impl DialThread {
             );
         }
         let mut outputs = Vec::new();
+        let mut turned = false;
         for event in events {
             match (event.kind, event.code) {
                 (hw::EV_REL, hw::REL_DIAL) => {
+                    turned = true;
                     device.remainder += event.value;
                     let steps = device.remainder / device.units_per_detent;
                     device.remainder %= device.units_per_detent;
@@ -445,6 +485,13 @@ impl DialThread {
             }
         }
         self.outputs(outputs);
+        // A turn shows that the Dial is awake: a good time for a retry.
+        if turned
+            && let Some(device) = self.device.as_mut()
+            && let Some((at, _)) = device.configure_retry.as_mut()
+        {
+            *at = Instant::now();
+        }
     }
 
     fn outputs(&mut self, outputs: Vec<Output>) {

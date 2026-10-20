@@ -31,12 +31,14 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the original feature plan. This README de
 
 The Pen, Dial and Touch settings live in the `surfaced` user daemon (Rust, in [`daemon/`](daemon/)). The panel talks to it over `$XDG_RUNTIME_DIR/omarchy-surface.sock` with one connection that receives live events, so it does not poll. The daemon was the `BoeyCorp/omarchy-surface` repository; it moved here with its history, and that repository is deprecated.
 
-Build and install the daemon package (`omarchy-surface`) from [`packaging/PKGBUILD`](packaging/PKGBUILD), then:
+The daemon package (`omarchy-surface`) builds from this repo. There is no AUR package. Run one of these commands:
 
 ```bash
-systemctl --user enable --now surfaced
-omarchy-surface apply      # adds the surface.lua hook to hyprland.lua
+./install.sh --with-daemon            # install the panel and the daemon
+packaging/install-local.sh            # install or update only the daemon
 ```
+
+`install-local.sh` builds [`packaging/PKGBUILD`](packaging/PKGBUILD) from the files in this checkout (it does not download anything from GitHub), installs the package with `pacman` (it asks for your password), restarts `surfaced`, and runs `omarchy-surface apply` (the `surface.lua` hook in `hyprland.lua`). The **Install omarchy-surface** button in the Studio tab runs the same script in a terminal. `install.sh` tells you when the installed daemon is older than the panel.
 
 More detail: [`docs/surface/README.md`](docs/surface/README.md).
 

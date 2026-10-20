@@ -63,16 +63,17 @@ Other Surface pens and computers are "best effort".
 
 ## Install
 
-1. Install the daemon and the CLI from the AUR:
+1. Add the panel:
 
    ```sh
-   omarchy-pkg-aur-add omarchy-surface
+   omarchy plugin add https://github.com/BoeyCorp/omarchy-surface-control-panel.git --enable
    ```
 
-2. Add the panel:
+2. Build and install the daemon and the CLI from the panel's files
+   (there is no AUR package):
 
    ```sh
-   omarchy plugin add https://github.com/BoeyCorp/omarchy-surface.git --enable
+   ~/.config/omarchy/plugins/boeycorp.surface-panel/packaging/install-local.sh
    ```
 
 3. Start the daemon and connect it to Hyprland:

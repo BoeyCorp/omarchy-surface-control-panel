@@ -15,6 +15,8 @@ Item {
   // Warn (once per drop) when the Pen or the Dial is at or below this level.
   property int lowBattery: 20
   readonly property string scriptDir: decodeURIComponent(String(Qt.resolvedUrl("../scripts")).replace(/^file:\/\//, ""))
+  // Builds and installs the daemon package from this plugin's own files.
+  readonly property string installScript: decodeURIComponent(String(Qt.resolvedUrl("../packaging/install-local.sh")).replace(/^file:\/\//, ""))
 
   // The Studio page to show (pen | dial | touch | device | scratchpad).
   property string studioPage: "pen"
@@ -54,7 +56,7 @@ Item {
   // Install the package in a terminal (it asks for a password), or start the
   // installed user service. The panel itself never runs sudo.
   function fixDaemon() {
-    Quickshell.execDetached(Model.daemonFixCommand(root.daemonInstalled))
+    Quickshell.execDetached(Model.daemonFixCommand(root.daemonInstalled, root.installScript))
     installRecheck.restart()
   }
 

@@ -2,8 +2,9 @@ post_install() {
   cat <<'MSG'
 ==> omarchy-surface: do these steps as your own user (not root):
     1. systemctl --user enable --now surfaced
-    2. omarchy plugin add https://github.com/BoeyCorp/omarchy-surface-control-panel.git --enable
-    3. omarchy-surface apply
+    2. omarchy-surface apply
+    3. If the panel is not installed yet: run install.sh in the panel repo.
+    (packaging/install-local.sh in the panel repo does all these steps.)
 ==> If the Surface Dial is connected now, turn it off and on again.
     Then the new udev rule gives you access to it.
 MSG

@@ -417,13 +417,15 @@ function layoutPoint(layout, index, radius) {
 function daemonProblem(installed) {
   return installed
     ? "surfaced is not running. Start it here, or run: systemctl --user enable --now surfaced"
-    : "The surfaced daemon is not installed. Install the AUR package omarchy-surface."
+    : "The surfaced daemon is not installed. Install it here: the panel builds the omarchy-surface package from its own packaging/ folder."
 }
 
-function daemonFixCommand(installed) {
+// `installScript`: packaging/install-local.sh in this plugin. It builds the
+// package from the plugin's own files and asks for a password in a terminal.
+function daemonFixCommand(installed, installScript) {
   return installed
     ? ["systemctl", "--user", "enable", "--now", "surfaced.service"]
-    : ["omarchy-launch-floating-terminal-with-presentation", "omarchy-pkg-aur-add", "omarchy-surface"]
+    : ["omarchy-launch-floating-terminal-with-presentation", String(installScript)]
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@
 # repository is deprecated.
 
 pkgname=omarchy-surface
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Surface Pen, Surface Dial, and touchscreen settings for Omarchy (daemon and CLI)"
 arch=('x86_64' 'aarch64')
