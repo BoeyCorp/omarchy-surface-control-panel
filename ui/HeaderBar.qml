@@ -168,7 +168,7 @@ Rectangle {
     // Surface Pen Status Chip
     Rectangle {
       id: penChip
-      visible: root.surfaceService ? (root.surfaceService.penConnected || root.surfaceService.penBattery >= 0) : false
+      visible: !!(root.surfaceService && root.surfaceService.penConnected)
       height: Style.space(32)
       width: penText.implicitWidth + Style.space(18)
       radius: Style.space(6)
@@ -182,7 +182,7 @@ Rectangle {
         text: {
           if (!root.surfaceService) return "Pen"
           var b = root.surfaceService.penBattery
-          return "Pen " + (b >= 0 ? (b + "%") : (root.surfaceService.penConnected ? "Connected" : "Ready"))
+          return "Pen " + (b > 0 ? (b + "%") : "Connected")
         }
         color: Color.foreground
         font.family: Style.font.family
@@ -199,7 +199,7 @@ Rectangle {
     // Surface Dial Status Chip
     Rectangle {
       id: dialChip
-      visible: root.surfaceService ? (root.surfaceService.dialConnected || root.surfaceService.dialBattery >= 0) : false
+      visible: !!(root.surfaceService && root.surfaceService.dialConnected)
       height: Style.space(32)
       width: dialText.implicitWidth + Style.space(18)
       radius: Style.space(6)
@@ -213,7 +213,7 @@ Rectangle {
         text: {
           if (!root.surfaceService) return "Dial"
           var b = root.surfaceService.dialBattery
-          return "Dial " + (b >= 0 ? (b + "%") : (root.surfaceService.dialConnected ? "Connected" : "Ready"))
+          return "Dial " + (b > 0 ? (b + "%") : "Connected")
         }
         color: Color.foreground
         font.family: Style.font.family
@@ -227,8 +227,9 @@ Rectangle {
       }
     }
 
-    // Battery Chip
+    // Battery Chip (UPower); hidden on a machine without a battery
     Rectangle {
+      visible: !!(root.systemService && root.systemService.batteryPercent >= 0)
       height: Style.space(32)
       width: batText.implicitWidth + Style.space(20)
       radius: Style.space(6)
@@ -239,7 +240,8 @@ Rectangle {
       Text {
         id: batText
         anchors.centerIn: parent
-        text: "Bat " + (root.systemService ? root.systemService.batteryPercent : 100) + "%"
+        text: (root.systemService && root.systemService.batteryCharging ? "\u26a1 " : "Bat ")
+          + (root.systemService ? root.systemService.batteryPercent : 0) + "%"
         color: Color.foreground
         font.family: Style.font.family
         font.pixelSize: Style.font.caption

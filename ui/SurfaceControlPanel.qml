@@ -47,9 +47,17 @@ Item {
     }
   }
 
+  // Put the window on the configured workspace, then show that workspace and
+  // focus the window. The Hyprland rule only places it on first map, so this
+  // also makes a changed "targetWorkspace" setting take effect.
   function focusAppWindow() {
-    Quickshell.execDetached(["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "' + String(root.targetWorkspace) + '" })'])
-    Quickshell.execDetached(["hyprctl", "dispatch", "focuswindow", "title:^Omarchy Surface Control Panel$"])
+    var ws = String(root.targetWorkspace)
+    var win = "title:^Omarchy Surface Control Panel$"
+    Quickshell.execDetached(["bash", "-c",
+      'hyprctl dispatch "hl.dsp.window.move({ workspace = \\"$1\\", follow = false, window = \\"$2\\" })" >/dev/null\n'
+      + 'hyprctl dispatch "hl.dsp.focus({ workspace = \\"$1\\" })" >/dev/null\n'
+      + 'hyprctl dispatch "hl.dsp.focus({ window = \\"$2\\" })" >/dev/null',
+      "surface-panel-focus", ws, win])
   }
 
   Timer {
@@ -81,20 +89,27 @@ Item {
     root.launch()
   }
 
+  // Polls in the services run only while the window is open.
+  readonly property bool panelVisible: appWindow.visible
+
   M365CalendarService {
     id: calService
   }
 
   SystemActionService {
     id: sysService
+    active: root.panelVisible
+    surfaceMonitor: root.targetMonitor
   }
 
   SurfaceDaemonClient {
     id: surfService
+    active: root.panelVisible
   }
 
   AgentHubBridge {
     id: agentBridge
+    active: root.panelVisible
   }
 
   // Load Macro Deck JSON
@@ -165,11 +180,11 @@ Item {
       surfaceService: surfService
       agentService: agentBridge
       deckData: root.deckData
+      // The tab lives here only: ShellContent asks for changes and never
+      // writes its own copy, so this binding (and IPC openTab) keeps working.
       activeTab: root.activeTab
+      onTabRequested: function(tabId) { root.activeTab = tabId }
       onCloseAppRequested: root.closeApp()
-      onActiveTabChanged: {
-        if (root.activeTab !== activeTab) root.activeTab = activeTab
-      }
     }
   }
 

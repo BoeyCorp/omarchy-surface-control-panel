@@ -5,6 +5,9 @@ import Quickshell.Io
 Item {
   id: root
 
+  // True while the panel window is open; the poll runs only then.
+  property bool active: true
+
   // Backward-compatible properties for ShellRoot.qml header pill & SurfaceControlPanel
   property int activeAgentCount: 0
   property string activeSummary: "Idle"
@@ -52,14 +55,8 @@ Item {
       "python3",
       "-c",
       "import json, os, glob, subprocess, datetime, time\n" +
+      // The boeycorp.agent-hub plugin keeps this cache current itself.
       "hub_cache = os.path.expanduser('~/.cache/agent-hub/hub_scanner_cache.json')\n" +
-      "scanner_script = '/home/boeyadmin/Projects/agent-hub/scripts/hub_scanner.py'\n" +
-      "now = time.time()\n" +
-      "if not os.path.exists(hub_cache) or (now - os.path.getmtime(hub_cache) > 60):\n" +
-      "    if os.path.exists(scanner_script):\n" +
-      "        try:\n" +
-      "            subprocess.Popen(['python3', scanner_script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n" +
-      "        except Exception: pass\n" +
       "my_pid = os.getpid()\n" +
       "running_agents = set()\n" +
       "for cmdline_file in glob.glob('/proc/[0-9]*/cmdline'):\n" +
@@ -293,11 +290,10 @@ Item {
   }
 
   Timer {
-    interval: 5000
-    running: true
+    interval: 10000
+    running: root.active
     repeat: true
+    triggeredOnStart: true
     onTriggered: root.refresh()
   }
-
-  Component.onCompleted: root.refresh()
 }

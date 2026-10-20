@@ -16,35 +16,24 @@ Rectangle {
 
   signal closeAppRequested()
   signal closeOverlayRequested()
-
-  readonly property var tabs: ["home", "calendar", "deck", "studio"]
-
-  function cycleTab(forward) {
-    var idx = tabs.indexOf(root.activeTab)
-    if (idx === -1) idx = 0
-    if (forward) {
-      idx = (idx + 1) % tabs.length
-    } else {
-      idx = (idx - 1 + tabs.length) % tabs.length
-    }
-    root.activeTab = tabs[idx]
-  }
+  // The owner sets activeTab; this item only asks for a change.
+  signal tabRequested(string tabId)
 
   color: Color.background || "#1a1b26"
   focus: true
 
   Keys.onPressed: function(event) {
     if (event.key === Qt.Key_1 || event.text === "1") {
-      root.activeTab = "home"
+      root.tabRequested("home")
       event.accepted = true
     } else if (event.key === Qt.Key_2 || event.text === "2") {
-      root.activeTab = "calendar"
+      root.tabRequested("calendar")
       event.accepted = true
     } else if (event.key === Qt.Key_3 || event.text === "3") {
-      root.activeTab = "deck"
+      root.tabRequested("deck")
       event.accepted = true
     } else if (event.key === Qt.Key_4 || event.text === "4") {
-      root.activeTab = "studio"
+      root.tabRequested("studio")
       event.accepted = true
     } else if (event.key === Qt.Key_Escape) {
       if (root.calendarService && root.calendarService.detailEvent) root.calendarService.closeEventDetails()
@@ -80,7 +69,7 @@ Rectangle {
         systemService: root.systemService
         surfaceService: root.surfaceService
         agentService: root.agentService
-        onRequestViewChange: function(viewId) { root.activeTab = viewId }
+        onRequestViewChange: function(viewId) { root.tabRequested(viewId) }
       }
 
       CalendarFullView {
@@ -109,43 +98,8 @@ Rectangle {
       id: bottomDock
       Layout.fillWidth: true
       activeTab: root.activeTab
-      onTabSelected: function(tabId) { root.activeTab = tabId }
-
-      WheelHandler {
-        target: bottomDock
-        orientation: Qt.Horizontal | Qt.Vertical
-        onWheel: function(event) {
-          var dy = event.angleDelta.y
-          var dx = event.angleDelta.x
-          var delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx
-          if (delta < 0) {
-            root.cycleTab(true)
-          } else if (delta > 0) {
-            root.cycleTab(false)
-          }
-        }
-      }
-
-      DragHandler {
-        target: null
-        xAxis.enabled: true
-        yAxis.enabled: false
-        property real startX: 0
-        onActiveChanged: {
-          if (active) {
-            startX = centroid.position.x
-          } else {
-            var dx = centroid.position.x - startX
-            if (Math.abs(dx) > 30) {
-              if (dx < 0) {
-                root.cycleTab(true)
-              } else {
-                root.cycleTab(false)
-              }
-            }
-          }
-        }
-      }
+      // BottomDock handles its own swipe and wheel gestures.
+      onTabSelected: function(tabId) { root.tabRequested(tabId) }
     }
   }
 

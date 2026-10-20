@@ -10,6 +10,9 @@ Item {
   property var surfaceService: null
   property color inkColor: Color.accent || "#7aa2f7"
   property int strokeWidth: 4
+  readonly property string notesDir: Quickshell.env("HOME") + "/Pictures/SurfaceNotes"
+
+  Component.onCompleted: Quickshell.execDetached(["mkdir", "-p", root.notesDir])
 
   RowLayout {
     anchors.fill: parent
@@ -41,22 +44,22 @@ Item {
         TouchTile {
           Layout.fillWidth: true
           badge: "PEN"
-          stateText: (root.surfaceService && root.surfaceService.penBattery >= 0)
-            ? (root.surfaceService.penBattery + "%") : "Paired"
+          stateText: !(root.surfaceService && root.surfaceService.penConnected) ? "Not connected"
+            : (root.surfaceService.penBattery > 0 ? (root.surfaceService.penBattery + "%") : "Connected")
           label: "Surface Slim Pen"
           accentRole: "green"
-          active: root.surfaceService ? root.surfaceService.penConnected : true
+          active: !!(root.surfaceService && root.surfaceService.penConnected)
           onTapped: if (root.surfaceService) root.surfaceService.openSurfaceAccessoryPopup()
         }
 
         TouchTile {
           Layout.fillWidth: true
           badge: "DIAL"
-          stateText: (root.surfaceService && root.surfaceService.dialBattery >= 0)
-            ? (root.surfaceService.dialBattery + "%") : "Paired"
+          stateText: !(root.surfaceService && root.surfaceService.dialConnected) ? "Not connected"
+            : (root.surfaceService.dialBattery > 0 ? (root.surfaceService.dialBattery + "%") : "Connected")
           label: "Surface Dial Ring"
           accentRole: "accent"
-          active: root.surfaceService ? root.surfaceService.dialConnected : true
+          active: !!(root.surfaceService && root.surfaceService.dialConnected)
           onTapped: if (root.surfaceService) root.surfaceService.openSurfaceAccessoryPopup()
         }
 
@@ -237,9 +240,12 @@ Item {
               id: saveMouse
               anchors.fill: parent
               onClicked: {
-                var savePath = Quickshell.env("HOME") + "/Pictures/surface-note-" + Date.now() + ".png"
+                var savePath = root.notesDir + "/surface-note-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
                 inkCanvas.grabToImage(function(result) {
-                  result.saveToFile(savePath)
+                  var ok = result.saveToFile(savePath)
+                  Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel",
+                    ok ? "Note saved" : "Note not saved",
+                    ok ? savePath : ("Could not write " + savePath)])
                 })
               }
             }
@@ -262,29 +268,60 @@ Item {
             property real lastY: 0
             property var strokeHistory: []
             property var strokes: strokeHistory
+            // Pen moves add segments here and paint only those; undo, clear
+            // and resize repaint every stroke.
+            property var pendingSegments: []
+            property bool fullRedraw: true
 
             function clearCanvas() {
               strokeHistory = []
               strokes = strokeHistory
-              requestPaint()
+              redraw()
             }
 
             function undo() {
               if (strokeHistory.length > 0) {
                 strokeHistory.pop()
                 strokes = strokeHistory
-                requestPaint()
+                redraw()
               }
             }
 
             function redraw() {
+              fullRedraw = true
+              pendingSegments = []
               requestPaint()
             }
+
+            function addSegment(stroke, from, to) {
+              pendingSegments.push({ color: stroke.color, width: stroke.width, from: from, to: to })
+              requestPaint()
+            }
+
+            onWidthChanged: redraw()
+            onHeightChanged: redraw()
 
             onPaint: {
               var ctx = getContext("2d")
               ctx.lineCap = "round"
               ctx.lineJoin = "round"
+
+              if (!fullRedraw) {
+                for (var n = 0; n < pendingSegments.length; n++) {
+                  var seg = pendingSegments[n]
+                  ctx.strokeStyle = seg.color || "#7aa2f7"
+                  ctx.lineWidth = seg.width || 3
+                  ctx.beginPath()
+                  ctx.moveTo(seg.from.x, seg.from.y)
+                  ctx.lineTo(seg.to.x, seg.to.y)
+                  ctx.stroke()
+                }
+                pendingSegments = []
+                return
+              }
+
+              fullRedraw = false
+              pendingSegments = []
               ctx.clearRect(0, 0, width, height)
 
               for (var i = 0; i < strokeHistory.length; i++) {
@@ -317,21 +354,19 @@ Item {
                 inkCanvas.strokes = inkCanvas.strokeHistory
                 inkCanvas.lastX = mouse.x
                 inkCanvas.lastY = mouse.y
-                inkCanvas.requestPaint()
+                // A dot, so a tap without movement still leaves a mark.
+                inkCanvas.addSegment(curStroke, { x: mouse.x, y: mouse.y }, { x: mouse.x + 0.1, y: mouse.y + 0.1 })
               }
 
               onPositionChanged: function(mouse) {
                 if (!pressed) return
                 if (inkCanvas.strokeHistory.length === 0) return
                 var curStroke = inkCanvas.strokeHistory[inkCanvas.strokeHistory.length - 1]
+                var from = { x: inkCanvas.lastX, y: inkCanvas.lastY }
                 curStroke.points.push({ x: mouse.x, y: mouse.y })
                 inkCanvas.lastX = mouse.x
                 inkCanvas.lastY = mouse.y
-                inkCanvas.requestPaint()
-              }
-
-              onReleased: function(mouse) {
-                inkCanvas.requestPaint()
+                inkCanvas.addSegment(curStroke, from, { x: mouse.x, y: mouse.y })
               }
             }
           }

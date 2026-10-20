@@ -119,7 +119,7 @@ Item {
           Text {
             anchors.centerIn: parent
             visible: parent.count === 0
-            text: "No upcoming events.\nTap 'Calendar' tab below to add or configure M365 ICS."
+            text: "No upcoming events."
             horizontalAlignment: Text.AlignHCenter
             color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
             font.family: Style.font.family
@@ -210,7 +210,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             badge: "WARM"
-            stateText: (root.systemService && root.systemService.nightlightActive) ? "4500K" : "Off"
+            stateText: (root.systemService && root.systemService.nightlightActive) ? "ON" : "Off"
             label: "Nightlight"
             accentRole: "amber"
             active: root.systemService ? root.systemService.nightlightActive : false

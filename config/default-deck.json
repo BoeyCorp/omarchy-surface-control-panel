@@ -47,13 +47,13 @@
       "command": ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"3\" })"]
     },
     {
-      "id": "pull-to-surface",
+      "id": "ws-surface-9",
       "category": "workspace",
-      "badge": "PULL",
-      "state": "to WS 9",
-      "label": "Pull Window Here",
+      "badge": "S9",
+      "state": "Surface",
+      "label": "Surface Desktop",
       "accent": "green",
-      "command": ["hyprctl", "dispatch", "hl.dsp.window.move({ workspace = \"9\" })"]
+      "command": ["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"9\" })"]
     },
     {
       "id": "m365-inbox",
