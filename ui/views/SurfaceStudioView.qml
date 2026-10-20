@@ -4,7 +4,7 @@ import qs.Commons
 import "../components"
 import "../../model/SurfaceModel.js" as Model
 
-// Surface Pen & Studio: every setting of the surfaced daemon (Pen, Dial,
+// Surface & Accessory Settings: every setting of the surfaced daemon (Pen, Dial,
 // Touch), device information, and the pen scratchpad. Replaces the
 // boeycorp.surface bar panel with touch-sized controls.
 Item {
@@ -16,7 +16,7 @@ Item {
   readonly property var config: svc ? svc.config : null
   readonly property bool configReady: !!(svc && svc.configReady)
   readonly property bool dialReady: !!(svc && svc.dialReady)
-  readonly property string page: svc ? svc.studioPage : "pen"
+  readonly property string page: svc ? svc.studioPage : "device"
 
   readonly property color fg: Color.foreground
   readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.72)
@@ -122,10 +122,10 @@ Item {
 
       Repeater {
         model: [
+          { id: "device", label: "Device" },
           { id: "pen", label: "Pen" },
           { id: "dial", label: "Dial" },
           { id: "touch", label: "Touch" },
-          { id: "device", label: "Device" },
           { id: "scratchpad", label: "Scratchpad" }
         ]
         delegate: Rectangle {
@@ -695,8 +695,20 @@ Item {
             delegate: RowLayout {
               id: accessory
               readonly property bool low: modelData.battery >= 0 && modelData.battery <= (root.svc ? root.svc.lowBattery : 20)
+              // The settings page of this accessory ("" if it has none).
+              readonly property string settingsPage: Model.accessoryPage(modelData.art)
               Layout.fillWidth: true
               spacing: Style.space(12)
+
+              // Tap a Pen or a Dial to open its settings page.
+              TapHandler {
+                enabled: accessory.settingsPage !== ""
+                onTapped: root.setPage(accessory.settingsPage)
+              }
+              HoverHandler {
+                enabled: accessory.settingsPage !== ""
+                cursorShape: Qt.PointingHandCursor
+              }
 
               Rectangle {
                 Layout.preferredWidth: Style.space(72)

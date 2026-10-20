@@ -2,7 +2,7 @@
 
 > **Moved (2026-10-20):** this daemon now lives in the Surface Control Panel
 > repository (`BoeyCorp/omarchy-surface-control-panel`, folder `daemon/`). Its UI
-> is the panel's **Surface Pen & Studio** tab, plugin `boeycorp.surface-panel`.
+> is the panel's **Surface & Accessory Settings** tab, plugin `boeycorp.surface-panel`.
 > The `boeycorp.surface` bar plugin that this README describes is deprecated.
 > Paths in this document that start at the repository root now start at
 > `daemon/`, `packaging/` or `docs/surface/`.

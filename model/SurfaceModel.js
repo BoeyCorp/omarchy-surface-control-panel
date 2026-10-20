@@ -501,6 +501,22 @@ function deviceArt(product) {
   return /laptop studio/i.test(String(product || "")) ? "laptop-studio" : "laptop"
 }
 
+// The Studio page with the settings of an accessory drawing ("" for none).
+function accessoryPage(art) {
+  if (art === "pen" || art === "slim-pen" || art === "slim-pen-2") return "pen"
+  if (art === "dial") return "dial"
+  return ""
+}
+
+// True for a Microsoft Surface accessory: a known Surface product ID, or a
+// name that starts with "Surface". The Accessories list shows only these.
+function isSurfaceAccessory(name, ids) {
+  if (ids && ids.vendor && ids.product
+      && ACCESSORY_IDS[String(ids.vendor).toUpperCase() + ":" + String(ids.product).toUpperCase()])
+    return true
+  return /^surface\b/i.test(String(name || ""))
+}
+
 // Bluetooth addresses that have no product IDs in `ids` and no try in `tried`.
 function accessoryAddressesToQuery(btDevices, ids, tried) {
   var out = []
@@ -523,6 +539,7 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     var d = up[i]
     if (!d || d.isLaptopBattery || d.type === 1 || d.type === 2 || d.isPresent === false) continue
     var name = String(d.model || d.nativePath || "Accessory")
+    if (!isSurfaceAccessory(name, null)) continue
     var key = "upower:" + String(d.nativePath || name)
     names[name.toLowerCase()] = true
     var upArt = accessoryArt(name, null)
@@ -536,12 +553,14 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     if (!b || !(b.paired || b.bonded)) continue
     var btName = String(b.name || b.deviceName || b.address || "Bluetooth device")
     if (names[btName.toLowerCase()]) continue
+    var btIds = ids && b.address ? ids[String(b.address)] : null
+    if (!isSurfaceAccessory(btName, btIds)) continue
     var btKey = "bt:" + String(b.address || btName)
     var level = b.batteryAvailable ? Math.round(Number(b.battery) * 100) : -1
     var isAwake = false
     for (var prefix in (awake || {}))
       if (awake[prefix] && btName.indexOf(prefix) === 0) isAwake = true
-    var btArt = accessoryArt(btName, ids && b.address ? ids[String(b.address)] : null)
+    var btArt = accessoryArt(btName, btIds)
     out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected || isAwake,
                address: String(b.address || ""), art: btArt.art, model: btArt.model,
                battery: b.connected && level > 0 ? level : -1, updated: (seen && seen[btKey]) || 0 })

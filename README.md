@@ -18,11 +18,11 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the original feature plan. This README de
   - Events come from the live Outlook session of `omaoutlook` (Microsoft 365 REST), a published ICS feed, and local reminders. Each event keeps its own time zone.
   - The event details popup shows the full body with tappable links, attendees and their responses, and buttons to join the Teams meeting (in `omateams`) or open the event in Outlook (workspace 8).
 - **Macro Deck**: a 4-column touch grid from `~/.config/omarchy/surface-panel/deck.json`, with [`config/default-deck.json`](config/default-deck.json) as the fallback.
-- **Surface Pen & Studio** (replaces the deprecated `boeycorp.surface` plugin). Five pages:
+- **Surface & Accessory Settings** (replaces the deprecated `boeycorp.surface` plugin). Five pages:
+  - **Device**: the paired Surface accessories with a drawing of each model and their battery levels (tap the Pen or the Dial to open its page), model and firmware, laptop battery health and cycles, the TLP power mode (through `pkexec`), and the refresh rate of the Surface screen.
   - **Pen**: top-button actions for click, double-click and hold (including "Open scratchpad" and custom commands), the monitor the pen maps to, orientation, left-handed mode, and the active area.
   - **Dial**: the current mode as large buttons, the wheel menu (turn modes on or off, change their order), haptics, hold time, detents and steps, per-app modes, and the custom mode commands.
   - **Touch**: touchscreen on or off, palm rejection, touch off near the pen (iptsd, through `pkexec`), and the monitor that touch maps to.
-  - **Device**: battery levels of paired accessories (BlueZ and UPower), model and firmware, laptop battery health and cycles, the TLP power mode (through `pkexec`), and the refresh rate of the Surface screen.
   - **Scratchpad**: pen drawing with pressure (Soft, Normal or Firm curve), the eraser end of the pen, a live pressure graph, and Save PNG to `~/Pictures/SurfaceNotes/`.
 - **Surface Dial menu**: hold the Dial to open the radial mode menu on screen (`ui/DialOverlay.qml`).
 - **Low-battery warning**: a notification when the Pen or the Dial drops to the `lowBattery` level.

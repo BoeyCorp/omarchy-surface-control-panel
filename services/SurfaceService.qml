@@ -18,8 +18,8 @@ Item {
   // Builds and installs the daemon package from this plugin's own files.
   readonly property string installScript: decodeURIComponent(String(Qt.resolvedUrl("../packaging/install-local.sh")).replace(/^file:\/\//, ""))
 
-  // The Studio page to show (pen | dial | touch | device | scratchpad).
-  property string studioPage: "pen"
+  // The Studio page to show (device | pen | dial | touch | scratchpad).
+  property string studioPage: "device"
   signal studioRequested(string page)
 
   function showStudio(page) {

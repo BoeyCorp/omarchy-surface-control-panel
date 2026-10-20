@@ -160,7 +160,7 @@ Item {
     function focusWorkspace() { root.focusSurfaceWorkspace() }
     function toggleOverlay() { root.launch() }
     function refreshCalendar() { calService.refresh() }
-    // Studio pages: pen | dial | touch | device | scratchpad
+    // Studio pages: device | pen | dial | touch | scratchpad
     function openStudio(page: string) { surfService.showStudio(page) }
     function openTab(tabId: string) {
       if (tabId === "home" || tabId === "calendar" || tabId === "deck" || tabId === "studio") {
@@ -174,9 +174,9 @@ Item {
   // scripts that used it keep working.
   IpcHandler {
     target: "boeycorp.surface"
-    function open(): void { surfService.showStudio("pen") }
-    function show(): void { surfService.showStudio("pen") }
-    function toggle(): void { surfService.showStudio("pen") }
+    function open(): void { surfService.showStudio("device") }
+    function show(): void { surfService.showStudio("device") }
+    function toggle(): void { surfService.showStudio("device") }
     function close(): void { root.closeApp() }
     function hide(): void { root.closeApp() }
     function pen(): void { surfService.showStudio("pen") }

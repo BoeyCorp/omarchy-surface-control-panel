@@ -211,20 +211,33 @@ test("accessoryList merges UPower and BlueZ, marks awake accessories, and sorts 
     { type: 2, isLaptopBattery: true, model: "BAT1", percentage: 0.8 },
     { type: 1, model: "AC" },
     { type: 5, isPresent: true, model: "MX Master 3", nativePath: "hidpp_battery_0", percentage: 0.55 },
+    { type: 5, isPresent: true, model: "Surface Arc Mouse", nativePath: "hid_battery_1", percentage: 0.4 },
   ]
   const bt = [
     { name: "Surface Pen", address: "AA", paired: true, connected: false, batteryAvailable: true, battery: 0 },
     { name: "Surface Dial", address: "BB", paired: true, connected: true, batteryAvailable: true, battery: 0.97 },
     { name: "MX Master 3", address: "CC", paired: true, connected: true, batteryAvailable: true, battery: 0.5 },
-    { name: "Headphones", address: "DD", paired: false, connected: false },
+    { name: "Surface Headphones", address: "DD", paired: false, connected: false },
+    { name: "Renamed Dial", address: "EE", paired: true, connected: false },
   ]
-  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { "Surface Pen": true })
+  const ids = { EE: { vendor: "045E", product: "091B" } }
+  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { "Surface Pen": true }, ids)
+  // Only Surface accessories: by name, or by a known Surface product ID.
   assert.deepEqual(plain(list.map((a) => [a.name, a.source, a.connected, a.battery])), [
-    ["MX Master 3", "UPower", true, 55],
+    ["Surface Arc Mouse", "UPower", true, 40],
     ["Surface Dial", "Bluetooth", true, 97],
     ["Surface Pen", "Bluetooth", true, -1],
+    ["Renamed Dial", "Bluetooth", false, -1],
   ])
   assert.equal(list[1].updated, 1000)
+})
+
+test("isSurfaceAccessory", () => {
+  assert.equal(Model.isSurfaceAccessory("Surface Slim Pen 2", null), true)
+  assert.equal(Model.isSurfaceAccessory("surface earbuds", null), true)
+  assert.equal(Model.isSurfaceAccessory("Microsoft Bluetooth Mouse", null), false)
+  assert.equal(Model.isSurfaceAccessory("MX Master 3", { vendor: "046D", product: "4082" }), false)
+  assert.equal(Model.isSurfaceAccessory("Pen", { vendor: "045e", product: "0921" }), true)
 })
 
 test("updatedText", () => {
@@ -296,4 +309,11 @@ test("deviceArt draws the Laptop Studio, else a plain laptop", () => {
   assert.equal(Model.deviceArt("Surface Laptop Studio 2"), "laptop-studio")
   assert.equal(Model.deviceArt("Surface Laptop 5"), "laptop")
   assert.equal(Model.deviceArt(""), "laptop")
+})
+
+test("accessoryPage opens the Pen or the Dial page", () => {
+  assert.equal(Model.accessoryPage("pen"), "pen")
+  assert.equal(Model.accessoryPage("slim-pen-2"), "pen")
+  assert.equal(Model.accessoryPage("dial"), "dial")
+  assert.equal(Model.accessoryPage("mouse"), "")
 })

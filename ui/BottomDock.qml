@@ -72,10 +72,10 @@ Rectangle {
 
     Repeater {
       model: [
-        { id: "home", label: "1. Bento Dashboard" },
-        { id: "calendar", label: "2. Microsoft 365 Calendar" },
-        { id: "deck", label: "3. Macro Shortcut Deck" },
-        { id: "studio", label: "4. Surface Pen & Studio" }
+        { id: "home", label: "Dashboard" },
+        { id: "calendar", label: "Microsoft 365 Calendar" },
+        { id: "deck", label: "Macro Shortcut Deck" },
+        { id: "studio", label: "Surface & Accessory Settings" }
       ]
 
       delegate: Rectangle {
