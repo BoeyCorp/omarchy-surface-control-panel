@@ -465,7 +465,55 @@ function presetCommand(value) {
 // `awake` maps a name prefix to true when surfaced sees the accessory as an
 // input device (the Pen and the Dial can be awake while BlueZ is idle).
 // UPower device types 1 (line power) and 2 (laptop battery) are skipped.
-function accessoryList(upowerDevices, btDevices, seen, awake) {
+// The drawing (ui/components/AccessoryArt.qml) and the model label for an
+// accessory. The Bluetooth product ID decides when it is known (BlueZ
+// Modalias, from scripts/accessory_models.py); else the name decides.
+var ACCESSORY_IDS = {
+  "045E:0921": { art: "pen", model: "Model 1776" },
+  "045E:091B": { art: "dial", model: "Model 1866" }
+}
+var ACCESSORY_NAMES = [
+  { match: /slim pen 2/i, art: "slim-pen-2", model: "" },
+  { match: /slim pen/i, art: "slim-pen", model: "" },
+  { match: /surface pen/i, art: "pen", model: "" },
+  { match: /dial/i, art: "dial", model: "" },
+  { match: /mouse/i, art: "mouse", model: "" },
+  { match: /headphones?/i, art: "headphones", model: "" },
+  { match: /earbuds?|buds/i, art: "earbuds", model: "" },
+  { match: /keyboard/i, art: "keyboard", model: "" }
+]
+
+function accessoryArt(name, ids) {
+  if (ids && ids.vendor && ids.product) {
+    var known = ACCESSORY_IDS[String(ids.vendor).toUpperCase() + ":" + String(ids.product).toUpperCase()]
+    if (known) return { art: known.art, model: known.model }
+  }
+  var text = String(name || "")
+  for (var i = 0; i < ACCESSORY_NAMES.length; i++)
+    if (ACCESSORY_NAMES[i].match.test(text)) return { art: ACCESSORY_NAMES[i].art, model: ACCESSORY_NAMES[i].model }
+  return { art: "generic", model: "" }
+}
+
+// The drawing for the computer itself, from the DMI product name.
+function deviceArt(product) {
+  return /laptop studio/i.test(String(product || "")) ? "laptop-studio" : "laptop"
+}
+
+// Bluetooth addresses that have no product IDs in `ids` and no try in `tried`.
+function accessoryAddressesToQuery(btDevices, ids, tried) {
+  var out = []
+  var bt = btDevices || []
+  for (var i = 0; i < bt.length; i++) {
+    var b = bt[i]
+    if (!b || !(b.paired || b.bonded) || !b.address) continue
+    var address = String(b.address)
+    if ((ids && ids[address]) || (tried && tried[address])) continue
+    out.push(address)
+  }
+  return out
+}
+
+function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
   var out = []
   var names = {}
   var up = upowerDevices || []
@@ -475,7 +523,9 @@ function accessoryList(upowerDevices, btDevices, seen, awake) {
     var name = String(d.model || d.nativePath || "Accessory")
     var key = "upower:" + String(d.nativePath || name)
     names[name.toLowerCase()] = true
-    out.push({ key: key, name: name, source: "UPower", connected: true,
+    var upArt = accessoryArt(name, null)
+    out.push({ key: key, name: name, source: "UPower", connected: true, address: "",
+               art: upArt.art, model: upArt.model,
                battery: Math.round(Number(d.percentage || 0) * 100), updated: (seen && seen[key]) || 0 })
   }
   var bt = btDevices || []
@@ -489,7 +539,9 @@ function accessoryList(upowerDevices, btDevices, seen, awake) {
     var isAwake = false
     for (var prefix in (awake || {}))
       if (awake[prefix] && btName.indexOf(prefix) === 0) isAwake = true
+    var btArt = accessoryArt(btName, ids && b.address ? ids[String(b.address)] : null)
     out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected || isAwake,
+               address: String(b.address || ""), art: btArt.art, model: btArt.model,
                battery: b.connected && level > 0 ? level : -1, updated: (seen && seen[btKey]) || 0 })
   }
   out.sort(function(a, c) {

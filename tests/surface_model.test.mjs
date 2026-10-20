@@ -260,3 +260,39 @@ test("button choices include the scratchpad preset", () => {
   assert.equal(Model.presetCommand("preset-scratchpad"), Model.SCRATCHPAD_COMMAND)
   assert.ok(Model.buttonChoices().some((c) => c.value === "preset-scratchpad"))
 })
+
+test("accessoryArt prefers the Bluetooth product ID, then the name", () => {
+  assert.deepEqual(plain(Model.accessoryArt("Surface Pen", { vendor: "045e", product: "0921" })),
+    { art: "pen", model: "Model 1776" })
+  assert.deepEqual(plain(Model.accessoryArt("My Dial", { vendor: "045E", product: "091B" })),
+    { art: "dial", model: "Model 1866" })
+  assert.equal(Model.accessoryArt("Surface Slim Pen 2", null).art, "slim-pen-2")
+  assert.equal(Model.accessoryArt("Surface Slim Pen", { vendor: "045E", product: "FFFF" }).art, "slim-pen")
+  assert.equal(Model.accessoryArt("Surface Arc Mouse", null).art, "mouse")
+  assert.equal(Model.accessoryArt("Surface Headphones 2", null).art, "headphones")
+  assert.equal(Model.accessoryArt("Surface Earbuds", null).art, "earbuds")
+  assert.equal(Model.accessoryArt("Open Speaker", null).art, "generic")
+})
+
+test("accessoryAddressesToQuery skips known, tried, and unpaired devices", () => {
+  const bt = [
+    { address: "AA", paired: true }, { address: "BB", bonded: true },
+    { address: "CC", paired: true }, { address: "DD", paired: false }, { paired: true },
+  ]
+  assert.deepEqual(plain(Model.accessoryAddressesToQuery(bt, { AA: {} }, { BB: true })), ["CC"])
+})
+
+test("accessoryList adds the art and the model from the product IDs", () => {
+  const bt = [{ name: "Surface Pen", address: "AA", paired: true, connected: true }]
+  const [pen] = Model.accessoryList([], bt, null, null, { AA: { vendor: "045E", product: "0921" } })
+  assert.equal(pen.art, "pen")
+  assert.equal(pen.model, "Model 1776")
+  assert.equal(pen.address, "AA")
+})
+
+test("deviceArt draws the Laptop Studio, else a plain laptop", () => {
+  assert.equal(Model.deviceArt("Surface Laptop Studio"), "laptop-studio")
+  assert.equal(Model.deviceArt("Surface Laptop Studio 2"), "laptop-studio")
+  assert.equal(Model.deviceArt("Surface Laptop 5"), "laptop")
+  assert.equal(Model.deviceArt(""), "laptop")
+})

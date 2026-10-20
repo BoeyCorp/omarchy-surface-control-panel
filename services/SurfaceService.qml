@@ -232,7 +232,34 @@ Item {
 
   readonly property var upowerDevices: UPower.devices ? UPower.devices.values : []
   readonly property var accessories: Model.accessoryList(upowerDevices, btDevices, accessorySeen,
-    { "Surface Pen": pen.awake, "Surface Dial": dialConnected })
+    { "Surface Pen": pen.awake, "Surface Dial": dialConnected }, accessoryIds)
+
+  // Bluetooth product IDs by address, for the exact model of each drawing.
+  // BlueZ keeps them for paired devices, so each address needs one query.
+  property var accessoryIds: ({})
+  property var accessoryIdsTried: ({})
+
+  function refreshAccessoryIds() {
+    if (idsProc.running) return
+    var addresses = Model.accessoryAddressesToQuery(root.btDevices, root.accessoryIds, root.accessoryIdsTried)
+    if (addresses.length === 0) return
+    var tried = Object.assign({}, root.accessoryIdsTried)
+    for (var i = 0; i < addresses.length; i++) tried[addresses[i]] = true
+    root.accessoryIdsTried = tried
+    idsProc.command = ["python3", root.scriptDir + "/accessory_models.py"].concat(addresses)
+    idsProc.running = true
+  }
+
+  Process {
+    id: idsProc
+    property string buf: ""
+    stdout: SplitParser { splitMarker: ""; onRead: function(chunk) { idsProc.buf += chunk } }
+    onStarted: buf = ""
+    onExited: {
+      try { root.accessoryIds = Object.assign({}, root.accessoryIds, JSON.parse(buf)) } catch (e) {}
+      buf = ""
+    }
+  }
 
   // Record when each level changes; Model.accessoryList reads the map.
   function markAccessories() {
@@ -249,6 +276,7 @@ Item {
     }
     if (changed) root.accessorySeen = next
     root.nowMs = Date.now()
+    root.refreshAccessoryIds()
   }
 
   Timer {

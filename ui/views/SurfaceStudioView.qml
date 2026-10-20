@@ -692,48 +692,72 @@ Item {
           trailing: root.svc ? root.svc.accessories.length + (root.svc.accessories.length === 1 ? " accessory" : " accessories") : ""
           Repeater {
             model: root.svc ? root.svc.accessories : []
-            delegate: ColumnLayout {
+            delegate: RowLayout {
               id: accessory
               readonly property bool low: modelData.battery >= 0 && modelData.battery <= (root.svc ? root.svc.lowBattery : 20)
               Layout.fillWidth: true
-              spacing: Style.space(4)
-              RowLayout {
+              spacing: Style.space(12)
+
+              Rectangle {
+                Layout.preferredWidth: Style.space(72)
+                Layout.preferredHeight: Style.space(72)
+                radius: Style.space(10)
+                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
+                border.width: 1
+                border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.1)
+                AccessoryArt {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(2)
+                  art: modelData.art
+                  active: modelData.connected
+                }
+              }
+
+              ColumnLayout {
                 Layout.fillWidth: true
+                spacing: Style.space(4)
+                RowLayout {
+                  Layout.fillWidth: true
+                  Text {
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    color: root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    text: modelData.battery >= 0 ? modelData.battery + "%" : (modelData.connected ? "Connected" : "Not connected")
+                    color: accessory.low ? root.urgent : root.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+                }
+                Rectangle {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: Style.space(6)
+                  visible: modelData.battery >= 0
+                  radius: height / 2
+                  color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.1)
+                  Rectangle {
+                    width: parent.width * Math.max(0, Math.min(1, modelData.battery / 100))
+                    height: parent.height
+                    radius: height / 2
+                    color: accessory.low ? root.urgent : "#9ece6a"
+                  }
+                }
                 Text {
                   Layout.fillWidth: true
-                  text: modelData.name
-                  color: root.fg
+                  text: [modelData.model || "", modelData.source,
+                         modelData.updated ? Model.updatedText(modelData.updated, root.svc.nowMs) : ""]
+                        .filter(function(part) { return part !== "" }).join(" · ")
+                  color: root.dim
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: true
+                  font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
                 }
-                Text {
-                  text: modelData.battery >= 0 ? modelData.battery + "%" : (modelData.connected ? "Connected" : "Not connected")
-                  color: accessory.low ? root.urgent : root.fg
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-              }
-              Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: Style.space(6)
-                visible: modelData.battery >= 0
-                radius: height / 2
-                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.1)
-                Rectangle {
-                  width: parent.width * Math.max(0, Math.min(1, modelData.battery / 100))
-                  height: parent.height
-                  radius: height / 2
-                  color: accessory.low ? root.urgent : "#9ece6a"
-                }
-              }
-              Text {
-                text: modelData.source + (modelData.updated ? " · " + Model.updatedText(modelData.updated, root.svc.nowMs) : "")
-                color: root.dim
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
               }
             }
           }
@@ -748,11 +772,34 @@ Item {
         StudioCard {
           Layout.fillWidth: true
           title: "DEVICE"
-          InfoRow { label: "Model"; value: root.deviceData ? root.deviceData.product : "" }
-          InfoRow { label: "Maker"; value: root.deviceData ? root.deviceData.vendor : "" }
-          InfoRow {
-            label: "Firmware (UEFI)"
-            value: root.deviceData ? root.deviceData.firmware + (root.deviceData.firmwareDate ? " (" + root.deviceData.firmwareDate + ")" : "") : ""
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(14)
+
+            Rectangle {
+              Layout.preferredWidth: Style.space(112)
+              Layout.preferredHeight: Style.space(96)
+              radius: Style.space(10)
+              color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
+              border.width: 1
+              border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.1)
+              AccessoryArt {
+                anchors.fill: parent
+                anchors.margins: Style.space(4)
+                art: Model.deviceArt(root.deviceData ? root.deviceData.product : "")
+              }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              InfoRow { label: "Model"; value: root.deviceData ? root.deviceData.product : "" }
+              InfoRow { label: "Maker"; value: root.deviceData ? root.deviceData.vendor : "" }
+              InfoRow {
+                label: "Firmware (UEFI)"
+                value: root.deviceData ? root.deviceData.firmware + (root.deviceData.firmwareDate ? " (" + root.deviceData.firmwareDate + ")" : "") : ""
+              }
+            }
           }
         }
 
