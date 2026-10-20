@@ -15,7 +15,8 @@ the first rotation that surfaced gets):
 |---|---|---|
 | Arch `bluez` 5.87 | default | about 950 ms |
 | BlueZ master | default | about 800 ms |
-| `bluez-hog-persist` 5.87 | persist | 150–330 ms |
+| `bluez-hog-persist` 5.87-1 (patches 0001, 0002) | persist | 50–160 ms, but the first turn is too large (see below) |
+| `bluez-hog-persist` 5.87-2 (patches 0001–0003) | persist | 50–160 ms, correct steps |
 
 ## Cause
 
@@ -28,18 +29,28 @@ BlueZ has a mode that keeps the input device while the device is
 disconnected: `UserspaceHID=persist` in `/etc/bluetooth/input.conf`. But
 BlueZ 5.87 uses this mode only for keyboards.
 
+After a sleep, the Dial also goes back to its default resolution (3600 units
+for each turn). surfaced sets it to one unit for each detent. In persist mode,
+BlueZ restores this setting: it sends the recorded requests to the Dial again.
+In BlueZ 5.87, this list keeps each request since `bluetoothd` started. With
+version 5.87-1 of this package, the replay took 0.4–0.7 s. During that time,
+the Dial sent its reports in default units. For example, a turn of 3 detents
+changed the volume from 50 % to 100 %. Patch 0003 makes the replay one request
+long, so it is done before the first report.
+
 ## The patches
 
 | Patch | Change |
 |---|---|
 | `0001-shared-uhid-Allow-persist-mode-for-all-device-types.patch` | Persist mode keeps the input device of all device types, not only keyboards. |
 | `0002-input-hog-lib-Register-UHID-handlers-again-on-reconn.patch` | After a reconnection, BlueZ handles the requests of the kernel driver again. Without this patch, the Dial haptics stop after the first sleep. BlueZ master already has this fix. |
+| `0003-shared-uhid-Keep-only-the-last-request-of-each-repor.patch` | After a reconnection, BlueZ sends the recorded report requests to the device again (the replay). Without this patch, BlueZ keeps all requests, so the replay gets longer each time. This patch keeps only the last request for each report. |
 
 The package also sets `UserspaceHID=persist` in `/etc/bluetooth/input.conf`.
 
-Patch 0001 is offered to BlueZ upstream. If BlueZ accepts it, this package is
-not necessary with a later BlueZ release. Then only `UserspaceHID=persist`
-is necessary.
+Patches 0001 and 0003 are offered to BlueZ upstream. If BlueZ accepts them,
+this package is not necessary with a later BlueZ release. Then only
+`UserspaceHID=persist` is necessary.
 
 ## Install
 
@@ -110,6 +121,8 @@ When pacman asks to remove `bluez-hog-persist`, type `y`. Then check that
   sixaxis, experimental).
 - It does not install the man page `bluetoothd.8`.
 - The patches have an effect only with `UserspaceHID=persist`.
+- After an update from 5.87-1, restart Bluetooth. The restart clears the old
+  list of recorded requests.
 
 ## Risk
 
