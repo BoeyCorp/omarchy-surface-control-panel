@@ -57,5 +57,5 @@ omarchy-shell boeycorp.surface-panel refreshCalendar   # sync the calendar now
 ### Tests
 
 ```bash
-python3 -m unittest tests.test_m365_calendar tests.test_plugin_structure tests.test_system_status
+python3 -m unittest tests.test_m365_calendar tests.test_plugin_structure tests.test_system_status tests.test_panel_scripts
 ```

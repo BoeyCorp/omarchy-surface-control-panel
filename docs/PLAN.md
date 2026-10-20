@@ -1,5 +1,19 @@
 # Omarchy Surface Control Panel (`boeycorp.surface-panel`) — Architecture & Feature Plan
 
+> **Status (2026-10-20):** this is the original plan, kept for reference. The
+> [README](../README.md) describes what the plugin does today. Differences from
+> this plan:
+>
+> - Not built: the LayerShell overlay mode, the System Vitals card, Surface Dial
+>   mode switching, pen pressure, and the omaoutlook unread-mail badge.
+> - Removed later: the Next Up banner, the 7-day week strip, the Pomodoro timer,
+>   the quick reminder buttons, and the Pull / Send Window actions (they moved
+>   the panel itself, because the panel is the active window when you tap it).
+> - Changed: the Calendar tab is a week grid with a mini month; quick actions
+>   are a 3 × 5 grid; calendar events come mainly from the live omaoutlook
+>   session (Microsoft 365 REST), with the ICS feed as an optional extra.
+
+
 ## 1. Executive Summary
 
 `boeycorp.surface-panel` is a touch-first, full-screen Omarchy-native control panel engineered for the Microsoft Surface display (`eDP-1`, `2400×1600@120Hz` at `1.6×` scale = `1500×1000` logical px, 3:2 aspect ratio) running inside the long-lived `omarchy-shell` (**Quickshell / QtQuick 6.11**) process.

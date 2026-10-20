@@ -514,40 +514,7 @@ Item {
   Process {
     id: brightnessWatcherProc
     running: true
-    command: [
-      "python3",
-      "-u",
-      "-c",
-      "import glob, os, sys, shutil, subprocess, time\n" +
-      "def read_pct():\n" +
-      "    for b in glob.glob('/sys/class/backlight/*/brightness'):\n" +
-      "        m = os.path.join(os.path.dirname(b), 'max_brightness')\n" +
-      "        if os.path.exists(m):\n" +
-      "            try:\n" +
-      "                cur = float(open(b).read().strip())\n" +
-      "                mx = float(open(m).read().strip())\n" +
-      "                if mx > 0:\n" +
-      "                    return int(round(cur * 100.0 / mx))\n" +
-      "            except Exception:\n" +
-      "                pass\n" +
-      "    return None\n" +
-      "p = read_pct()\n" +
-      "if p is not None:\n" +
-      "    print(p, flush=True)\n" +
-      "while True:\n" +
-      "    files = glob.glob('/sys/class/backlight/*/brightness')\n" +
-      "    has_inotify = (shutil.which('inotifywait') is not None) and len(files) > 0\n" +
-      "    cmd = ['inotifywait', '-m', '-q', '-e', 'modify,close_write'] + files if has_inotify else ['udevadm', 'monitor', '--udev', '--subsystem-match=backlight']\n" +
-      "    try:\n" +
-      "        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)\n" +
-      "        for line in iter(proc.stdout.readline, ''):\n" +
-      "            val = read_pct()\n" +
-      "            if val is not None:\n" +
-      "                print(val, flush=True)\n" +
-      "    except Exception:\n" +
-      "        pass\n" +
-      "    time.sleep(1)\n"
-    ]
+    command: ["python3", "-u", root.scriptDir + "/backlight_watch.py"]
 
     stdout: SplitParser {
       splitMarker: "\n"
