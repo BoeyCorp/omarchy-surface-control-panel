@@ -168,7 +168,8 @@ Rectangle {
     // Surface Pen Status Chip
     Rectangle {
       id: penChip
-      visible: !!(root.surfaceService && root.surfaceService.penConnected)
+      // Shown only when the battery level is known.
+      visible: !!(root.surfaceService && root.surfaceService.penBattery > 0)
       height: Style.space(32)
       width: penText.implicitWidth + Style.space(18)
       radius: Style.space(6)
@@ -182,7 +183,7 @@ Rectangle {
         text: {
           if (!root.surfaceService) return "Pen"
           var b = root.surfaceService.penBattery
-          return "Pen " + (b > 0 ? (b + "%") : "Connected")
+          return "Pen " + b + "%"
         }
         color: Color.foreground
         font.family: Style.font.family
@@ -199,7 +200,8 @@ Rectangle {
     // Surface Dial Status Chip
     Rectangle {
       id: dialChip
-      visible: !!(root.surfaceService && root.surfaceService.dialConnected)
+      // Shown only when the battery level is known.
+      visible: !!(root.surfaceService && root.surfaceService.dialBattery > 0)
       height: Style.space(32)
       width: dialText.implicitWidth + Style.space(18)
       radius: Style.space(6)
@@ -213,7 +215,7 @@ Rectangle {
         text: {
           if (!root.surfaceService) return "Dial"
           var b = root.surfaceService.dialBattery
-          return "Dial " + (b > 0 ? (b + "%") : "Connected")
+          return "Dial " + b + "%"
         }
         color: Color.foreground
         font.family: Style.font.family
