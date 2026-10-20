@@ -30,15 +30,20 @@ jobs:
         run: cargo test --locked
 
   plugin:
-    name: Plugin (Model.js tests, manifest)
+    name: Plugin (JS and Python tests, manifest)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Model.js tests
-        run: node --test test/*.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: JS model tests
+        run: node --test tests/*.test.mjs
+      - name: Python tests
+        run: python3 -m unittest discover -s tests -p "test_*.py"
       - name: Manifest versions match the daemon
         run: |
           plugin=$(node -p 'require("./manifest.json").version')
@@ -61,7 +66,7 @@ jobs:
           build=/tmp/build
           mkdir -p "$build"
           cp packaging/PKGBUILD packaging/omarchy-surface.install "$build/"
-          git archive --prefix="omarchy-surface-$ver/" -o "$build/omarchy-surface-$ver.tar.gz" HEAD
+          git archive --prefix="omarchy-surface-control-panel-$ver/" -o "$build/omarchy-surface-$ver.tar.gz" HEAD
           useradd -m builder
           chown -R builder "$build"
           cd "$build"

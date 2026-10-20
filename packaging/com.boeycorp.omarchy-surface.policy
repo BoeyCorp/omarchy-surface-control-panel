@@ -7,7 +7,7 @@
      restarts iptsd. Install to /usr/share/polkit-1/actions/. -->
 <policyconfig>
   <vendor>omarchy-surface</vendor>
-  <vendor_url>https://github.com/BoeyCorp/omarchy-surface</vendor_url>
+  <vendor_url>https://github.com/BoeyCorp/omarchy-surface-control-panel</vendor_url>
 
   <action id="com.boeycorp.omarchy-surface.iptsd">
     <description>Change the Surface touchscreen settings</description>

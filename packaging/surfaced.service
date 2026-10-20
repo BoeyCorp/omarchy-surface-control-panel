@@ -1,6 +1,6 @@
 [Unit]
 Description=Surface accessories daemon (omarchy-surface)
-Documentation=https://github.com/BoeyCorp/omarchy-surface
+Documentation=https://github.com/BoeyCorp/omarchy-surface-control-panel
 PartOf=graphical-session.target
 After=graphical-session.target
 

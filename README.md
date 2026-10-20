@@ -18,7 +18,27 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the original feature plan. This README de
   - Events come from the live Outlook session of `omaoutlook` (Microsoft 365 REST), a published ICS feed, and local reminders. Each event keeps its own time zone.
   - The event details popup shows the full body with tappable links, attendees and their responses, and buttons to join the Teams meeting (in `omateams`) or open the event in Outlook (workspace 8).
 - **Macro Deck**: a 4-column touch grid from `~/.config/omarchy/surface-panel/deck.json`, with [`config/default-deck.json`](config/default-deck.json) as the fallback.
-- **Surface Studio**: Surface Pen and Surface Dial status (BlueZ and the `omarchy-surface` daemon), and a pen scratchpad that saves PNG files to `~/Pictures/SurfaceNotes/`.
+- **Surface Pen & Studio** (replaces the deprecated `boeycorp.surface` plugin). Five pages:
+  - **Pen**: top-button actions for click, double-click and hold (including "Open scratchpad" and custom commands), the monitor the pen maps to, orientation, left-handed mode, and the active area.
+  - **Dial**: the current mode as large buttons, the wheel menu (turn modes on or off, change their order), haptics, hold time, detents and steps, per-app modes, and the custom mode commands.
+  - **Touch**: touchscreen on or off, palm rejection, touch off near the pen (iptsd, through `pkexec`), and the monitor that touch maps to.
+  - **Device**: battery levels of paired accessories (BlueZ and UPower), model and firmware, laptop battery health and cycles, the TLP power mode (through `pkexec`), and the refresh rate of the Surface screen.
+  - **Scratchpad**: pen drawing with pressure (Soft, Normal or Firm curve), the eraser end of the pen, a live pressure graph, and Save PNG to `~/Pictures/SurfaceNotes/`.
+- **Surface Dial menu**: hold the Dial to open the radial mode menu on screen (`ui/DialOverlay.qml`).
+- **Low-battery warning**: a notification when the Pen or the Dial drops to the `lowBattery` level.
+
+## The surfaced daemon
+
+The Pen, Dial and Touch settings live in the `surfaced` user daemon (Rust, in [`daemon/`](daemon/)). The panel talks to it over `$XDG_RUNTIME_DIR/omarchy-surface.sock` with one connection that receives live events, so it does not poll. The daemon was the `BoeyCorp/omarchy-surface` repository; it moved here with its history, and that repository is deprecated.
+
+Build and install the daemon package (`omarchy-surface`) from [`packaging/PKGBUILD`](packaging/PKGBUILD), then:
+
+```bash
+systemctl --user enable --now surfaced
+omarchy-surface apply      # adds the surface.lua hook to hyprland.lua
+```
+
+More detail: [`docs/surface/README.md`](docs/surface/README.md).
 
 ## Resource use
 
@@ -44,6 +64,7 @@ python3 scripts/m365_calendar.py --set-ics-url "https://outlook.office365.com/ow
 | `targetWorkspace` | `10` | Workspace the panel window moves to when it opens |
 | `m365IcsUrl` | empty | Published ICS URL (optional) |
 | `refreshMinutes` | `2` | Calendar sync interval |
+| `lowBattery` | `20` | Surface Pen / Dial low-battery warning (%) |
 
 ### IPC Commands
 
@@ -52,10 +73,16 @@ omarchy-shell boeycorp.surface-panel launch            # open (or focus) the pan
 omarchy-shell boeycorp.surface-panel closeApp          # close the panel
 omarchy-shell boeycorp.surface-panel openTab calendar  # home | calendar | deck | studio
 omarchy-shell boeycorp.surface-panel refreshCalendar   # sync the calendar now
+omarchy-shell boeycorp.surface-panel openStudio dial   # pen | dial | touch | device | scratchpad
+
+# The old boeycorp.surface target still works (pen, dial, touch, status, ...)
+omarchy-shell boeycorp.surface status
 ```
 
 ### Tests
 
 ```bash
-python3 -m unittest tests.test_m365_calendar tests.test_plugin_structure tests.test_system_status tests.test_panel_scripts
+python3 -m unittest discover -s tests -p "test_*.py"
+node --test tests/*.test.mjs
+(cd daemon && cargo test)
 ```

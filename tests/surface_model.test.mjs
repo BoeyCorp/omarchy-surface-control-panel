@@ -1,11 +1,11 @@
-// Run: node --test test/
+// Run: node --test tests/
 // Loads Model.js (a QML `.pragma library` file) into a Node VM context.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import vm from "node:vm"
 
-const source = readFileSync(new URL("../Model.js", import.meta.url), "utf8").replace(/^\.pragma library\s*$/m, "")
+const source = readFileSync(new URL("../model/SurfaceModel.js", import.meta.url), "utf8").replace(/^\.pragma library\s*$/m, "")
 const Model = vm.createContext({})
 vm.runInContext(source, Model)
 
@@ -203,4 +203,60 @@ test("daemon problem names the fix", () => {
   assert.match(Model.daemonProblem(false), /AUR package omarchy-surface/)
   assert.deepEqual(plain(Model.daemonFixCommand(true)), ["systemctl", "--user", "enable", "--now", "surfaced.service"])
   assert.equal(Model.daemonFixCommand(false).at(-1), "omarchy-surface")
+})
+
+test("accessoryList merges UPower and BlueZ, marks awake accessories, and sorts connected first", () => {
+  const upower = [
+    { type: 2, isLaptopBattery: true, model: "BAT1", percentage: 0.8 },
+    { type: 1, model: "AC" },
+    { type: 5, isPresent: true, model: "MX Master 3", nativePath: "hidpp_battery_0", percentage: 0.55 },
+  ]
+  const bt = [
+    { name: "Surface Pen", address: "AA", paired: true, connected: false, batteryAvailable: true, battery: 0 },
+    { name: "Surface Dial", address: "BB", paired: true, connected: true, batteryAvailable: true, battery: 0.97 },
+    { name: "MX Master 3", address: "CC", paired: true, connected: true, batteryAvailable: true, battery: 0.5 },
+    { name: "Headphones", address: "DD", paired: false, connected: false },
+  ]
+  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { "Surface Pen": true })
+  assert.deepEqual(plain(list.map((a) => [a.name, a.source, a.connected, a.battery])), [
+    ["MX Master 3", "UPower", true, 55],
+    ["Surface Dial", "Bluetooth", true, 97],
+    ["Surface Pen", "Bluetooth", true, -1],
+  ])
+  assert.equal(list[1].updated, 1000)
+})
+
+test("updatedText", () => {
+  assert.equal(Model.updatedText(0, 1000), "")
+  assert.equal(Model.updatedText(1000, 30000), "Updated just now")
+  assert.equal(Model.updatedText(0 + 1, 5 * 60000 + 1), "Updated 5 min ago")
+  assert.equal(Model.updatedText(1, 3 * 3600000 + 1), "Updated 3 h ago")
+})
+
+test("pressureWidth keeps a minimum width and follows the firmness curve", () => {
+  assert.equal(Model.pressureWidth(8, 0, 1), 2)
+  assert.equal(Model.pressureWidth(8, 1, 1), 8)
+  assert.equal(Model.pressureWidth(8, 0.5, 1), 5)
+  assert.ok(Model.pressureWidth(8, 0.5, 0.6) > Model.pressureWidth(8, 0.5, 1.8))
+  assert.equal(Model.pressureWidth(8, 2, 1), 8)
+})
+
+test("batteryHealth, powerProfileValue, refreshOptions", () => {
+  assert.deepEqual(plain(Model.batteryHealth(45310000, 56310000)), { percent: 80, text: "80% of design capacity" })
+  assert.deepEqual(plain(Model.batteryHealth(0, 10)), { percent: -1, text: "Unknown" })
+  assert.equal(Model.powerProfileValue("performance/AC"), "performance")
+  assert.equal(Model.powerProfileValue("low-power"), "power-saver")
+  assert.equal(Model.powerProfileValue("balanced-performance"), "balanced")
+  assert.equal(Model.powerProfileValue("?"), "")
+  assert.deepEqual(plain(Model.refreshOptions(["2400x1600@60.00Hz", "2400x1600@120.00Hz", "1920x1080@60.00Hz"], 2400, 1600)),
+    [{ value: "120.00", label: "120 Hz" }, { value: "60.00", label: "60 Hz" }])
+})
+
+test("button choices include the scratchpad preset", () => {
+  const config = { pen: { top_button: { click: { action: "command", command: Model.SCRATCHPAD_COMMAND }, hold: { action: "command", command: "rnote" } } } }
+  assert.equal(Model.buttonChoiceValue(config, "click", false), "preset-scratchpad")
+  assert.equal(Model.buttonChoiceValue(config, "hold", false), "command")
+  assert.equal(Model.buttonChoiceValue(config, "double_click", false), "none")
+  assert.equal(Model.presetCommand("preset-scratchpad"), Model.SCRATCHPAD_COMMAND)
+  assert.ok(Model.buttonChoices().some((c) => c.value === "preset-scratchpad"))
 })

@@ -4,11 +4,13 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.Commons
-import "Model.js" as Model
+import "../model/SurfaceModel.js" as Model
 
 // The Dial mode menu. surfaced owns the menu state: press and hold the Dial
 // to open it, turn to select, press to confirm. This service only draws the
-// `dial-menu` events, at the pointer position when the menu opens.
+// `dial-menu` events, at the pointer position when the menu opens. The
+// SurfaceService client subscribes with `overlay: true`, so surfaced knows
+// that a menu is drawn.
 //
 // The style follows the Windows Surface Dial menu: a solid disc, a lighter
 // center with the name of the selected mode, icons on the outer band, and an
@@ -18,9 +20,10 @@ import "Model.js" as Model
 Item {
   id: root
 
-  property var shell: null
+  // services/SurfaceDaemon.qml, shared with the rest of the panel.
+  property var client: null
 
-  readonly property var menu: client.dialMenu
+  readonly property var menu: client ? client.dialMenu : null
   readonly property bool menuOpen: menu !== null && menu.open === true
   readonly property var modes: menu && menu.modes ? menu.modes : []
   readonly property int selected: menu ? Number(menu.selected) : 0
@@ -73,12 +76,6 @@ Item {
     var screen = screenNamed(monitor ? String(monitor.name || "") : "")
     if (screen) return screen
     return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
-  }
-
-  DaemonClient {
-    id: client
-    overlay: true
-    loadState: false
   }
 
   PanelWindow {

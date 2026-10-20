@@ -43,7 +43,10 @@ Item {
       calService.icsUrl = String(settings.m365IcsUrl || "")
     }
     if (settings.refreshMinutes !== undefined) {
-      calService.refreshMinutes = Math.max(1, Number(settings.refreshMinutes) || 5)
+      calService.refreshMinutes = Math.max(1, Number(settings.refreshMinutes) || 2)
+    }
+    if (settings.lowBattery !== undefined) {
+      surfService.lowBattery = Math.max(5, Number(settings.lowBattery) || 20)
     }
   }
 
@@ -102,9 +105,19 @@ Item {
     surfaceMonitor: root.targetMonitor
   }
 
-  SurfaceDaemonClient {
+  // Surface Pen, Dial and touch (the surfaced daemon). Always loaded: it
+  // also drives the on-screen Dial menu and the low-battery warnings.
+  SurfaceService {
     id: surfService
-    active: root.panelVisible
+    displayMonitor: root.targetMonitor
+    onStudioRequested: function(page) {
+      root.activeTab = "studio"
+      root.launch()
+    }
+  }
+
+  DialOverlay {
+    client: surfService.daemon
   }
 
   AgentHubBridge {
@@ -147,12 +160,29 @@ Item {
     function focusWorkspace() { root.focusSurfaceWorkspace() }
     function toggleOverlay() { root.launch() }
     function refreshCalendar() { calService.refresh() }
+    // Studio pages: pen | dial | touch | device | scratchpad
+    function openStudio(page: string) { surfService.showStudio(page) }
     function openTab(tabId: string) {
       if (tabId === "home" || tabId === "calendar" || tabId === "deck" || tabId === "studio") {
         root.activeTab = tabId
         root.launch()
       }
     }
+  }
+
+  // The IPC target of the deprecated boeycorp.surface plugin, so keybinds and
+  // scripts that used it keep working.
+  IpcHandler {
+    target: "boeycorp.surface"
+    function open(): void { surfService.showStudio("pen") }
+    function show(): void { surfService.showStudio("pen") }
+    function toggle(): void { surfService.showStudio("pen") }
+    function close(): void { root.closeApp() }
+    function hide(): void { root.closeApp() }
+    function pen(): void { surfService.showStudio("pen") }
+    function dial(): void { surfService.showStudio("dial") }
+    function touch(): void { surfService.showStudio("touch") }
+    function status(): string { return surfService.statusText }
   }
 
   // ===========================================================================

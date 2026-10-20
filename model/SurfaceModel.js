@@ -425,3 +425,140 @@ function daemonFixCommand(installed) {
     ? ["systemctl", "--user", "enable", "--now", "surfaced.service"]
     : ["omarchy-launch-floating-terminal-with-presentation", "omarchy-pkg-aur-add", "omarchy-surface"]
 }
+
+// ---------------------------------------------------------------------------
+// Surface Control Panel additions (Studio tab)
+// ---------------------------------------------------------------------------
+
+// Pen button presets that are commands: shown as extra choices next to the
+// daemon actions. `command` is stored with action "command".
+var SCRATCHPAD_COMMAND = "omarchy-shell boeycorp.surface-panel openStudio scratchpad"
+var BUTTON_PRESETS = [
+  { value: "preset-scratchpad", label: "Open scratchpad", command: SCRATCHPAD_COMMAND }
+]
+
+// The choices for one top-button gesture: the daemon actions, then presets.
+// The current value is the preset id when the stored command matches one.
+function buttonChoices() {
+  return ACTIONS.concat(BUTTON_PRESETS.map(function(p) { return { value: p.value, label: p.label } }))
+}
+
+function buttonChoiceValue(config, key, editingCommand) {
+  var action = buttonValue(config, key, editingCommand)
+  if (action !== "command" || editingCommand) return action
+  var command = buttonCommand(config, key)
+  for (var i = 0; i < BUTTON_PRESETS.length; i++)
+    if (BUTTON_PRESETS[i].command === command) return BUTTON_PRESETS[i].value
+  return action
+}
+
+function presetCommand(value) {
+  for (var i = 0; i < BUTTON_PRESETS.length; i++)
+    if (BUTTON_PRESETS[i].value === value) return BUTTON_PRESETS[i].command
+  return ""
+}
+
+// Battery-powered accessories for the Device page: UPower devices that are
+// not the laptop battery or the charger, plus paired BlueZ devices that
+// report a battery. A BlueZ device with the same name as a UPower device is
+// shown once. `seen` maps a key to the time (ms) its level last changed.
+// `awake` maps a name prefix to true when surfaced sees the accessory as an
+// input device (the Pen and the Dial can be awake while BlueZ is idle).
+// UPower device types 1 (line power) and 2 (laptop battery) are skipped.
+function accessoryList(upowerDevices, btDevices, seen, awake) {
+  var out = []
+  var names = {}
+  var up = upowerDevices || []
+  for (var i = 0; i < up.length; i++) {
+    var d = up[i]
+    if (!d || d.isLaptopBattery || d.type === 1 || d.type === 2 || d.isPresent === false) continue
+    var name = String(d.model || d.nativePath || "Accessory")
+    var key = "upower:" + String(d.nativePath || name)
+    names[name.toLowerCase()] = true
+    out.push({ key: key, name: name, source: "UPower", connected: true,
+               battery: Math.round(Number(d.percentage || 0) * 100), updated: (seen && seen[key]) || 0 })
+  }
+  var bt = btDevices || []
+  for (var j = 0; j < bt.length; j++) {
+    var b = bt[j]
+    if (!b || !(b.paired || b.bonded)) continue
+    var btName = String(b.name || b.deviceName || b.address || "Bluetooth device")
+    if (names[btName.toLowerCase()]) continue
+    var btKey = "bt:" + String(b.address || btName)
+    var level = b.batteryAvailable ? Math.round(Number(b.battery) * 100) : -1
+    var isAwake = false
+    for (var prefix in (awake || {}))
+      if (awake[prefix] && btName.indexOf(prefix) === 0) isAwake = true
+    out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected || isAwake,
+               battery: b.connected && level > 0 ? level : -1, updated: (seen && seen[btKey]) || 0 })
+  }
+  out.sort(function(a, c) {
+    if (a.connected !== c.connected) return a.connected ? -1 : 1
+    return a.name.localeCompare(c.name)
+  })
+  return out
+}
+
+// "Updated 2 min ago" for an accessory, from the time of the last change.
+function updatedText(updatedMs, nowMs) {
+  if (!updatedMs) return ""
+  var minutes = Math.floor((Number(nowMs) - Number(updatedMs)) / 60000)
+  if (minutes < 1) return "Updated just now"
+  if (minutes < 60) return "Updated " + minutes + " min ago"
+  var hours = Math.floor(minutes / 60)
+  return "Updated " + hours + " h ago"
+}
+
+// Pen pressure curve for the scratchpad. `pressure` is 0..1, `firmness`
+// is 0.5 (soft: light pressure draws thick) .. 2.0 (firm). The width stays
+// between 25% and 100% of `baseWidth`, so a light stroke is still visible.
+function pressureWidth(baseWidth, pressure, firmness) {
+  var p = Math.max(0, Math.min(1, Number(pressure)))
+  var k = Math.max(0.25, Math.min(4, Number(firmness) || 1))
+  var curved = Math.pow(p, k)
+  return Number(baseWidth) * (0.25 + 0.75 * curved)
+}
+
+// Battery health from the full and the design capacity, for example
+// {percent: 80, text: "80% of design capacity"}.
+function batteryHealth(full, design) {
+  var f = Number(full)
+  var d = Number(design)
+  if (!(f > 0) || !(d > 0)) return { percent: -1, text: "Unknown" }
+  var percent = Math.round(f * 100 / d)
+  return { percent: percent, text: percent + "% of design capacity" }
+}
+
+var POWER_PROFILES = [
+  { value: "power-saver", label: "Power saver" },
+  { value: "balanced", label: "Balanced" },
+  { value: "performance", label: "Performance" }
+]
+
+// TLP reports "performance/AC"; the platform profile may be
+// "balanced-performance" or "low-power". Map both to the three choices.
+function powerProfileValue(raw) {
+  var v = String(raw || "").split("/")[0].trim().toLowerCase()
+  if (v === "low-power" || v === "power-saver" || v === "quiet") return "power-saver"
+  if (v === "performance") return "performance"
+  if (v === "balanced" || v === "balanced-performance") return "balanced"
+  return ""
+}
+
+// Refresh rate choices from Hyprland's availableModes for the current
+// resolution, for example ["2400x1600@120.00Hz", "2400x1600@60.00Hz"] ->
+// [{value: "120.00", label: "120 Hz"}, {value: "60.00", label: "60 Hz"}].
+function refreshOptions(availableModes, width, height) {
+  var out = []
+  var seen = {}
+  var list = availableModes || []
+  for (var i = 0; i < list.length; i++) {
+    var m = String(list[i]).match(/^(\d+)x(\d+)@([\d.]+)Hz$/)
+    if (!m || Number(m[1]) !== Number(width) || Number(m[2]) !== Number(height)) continue
+    if (seen[m[3]]) continue
+    seen[m[3]] = true
+    out.push({ value: m[3], label: Math.round(Number(m[3])) + " Hz" })
+  }
+  out.sort(function(a, b) { return Number(b.value) - Number(a.value) })
+  return out
+}
