@@ -13,6 +13,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from scripts.m365_calendar import (
+    private_dir,
+    write_private,
     add_local_event,
     body_from_source,
     delete_local_event,
@@ -631,6 +633,31 @@ console.log("CalendarModel.js tests passed!");
         self.assertIsNone(normalize_m365_rest_item({}, tz))
         self.assertIsNone(normalize_m365_rest_item({"Start": {}}, tz))
 
+
+class TestPrivateFiles(unittest.TestCase):
+    def test_write_private_is_0600_and_replaces_a_wider_file(self) -> None:
+        old = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "cache" / "events.json"
+                target.parent.mkdir()
+                target.write_text("old")
+                os.chmod(target, 0o644)
+                write_private(target, '{"events": []}')
+                self.assertEqual(target.read_text(), '{"events": []}')
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+                # No temporary file stays behind.
+                self.assertEqual([p.name for p in target.parent.iterdir()], ["events.json"])
+        finally:
+            os.umask(old)
+
+    def test_private_dir_tightens_an_existing_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "panel"
+            d.mkdir(mode=0o755)
+            private_dir(d)
+            self.assertEqual(d.stat().st_mode & 0o777, 0o700)
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,8 @@ Item {
   property var shell: null
   property var manifest: null
 
-  property string targetMonitor: "eDP-1"
+  // The Surface touchscreen. config/surface-panel.lua pins the window here too.
+  readonly property string surfaceOutput: "eDP-1"
   property int targetWorkspace: 10
   property bool appWindowOpen: true
   property string activeTab: "home"
@@ -25,7 +26,7 @@ Item {
   readonly property var surfaceScreen: {
     var screens = Quickshell.screens
     for (var i = 0; i < screens.length; i++) {
-      if (screens[i] && screens[i].name === root.targetMonitor) return screens[i]
+      if (screens[i] && screens[i].name === root.surfaceOutput) return screens[i]
     }
     return screens.length > 0 ? screens[screens.length - 1] : null
   }
@@ -37,7 +38,6 @@ Item {
 
   function applySettings(settings) {
     if (!settings) return
-    if (settings.targetMonitor) root.targetMonitor = String(settings.targetMonitor)
     if (settings.targetWorkspace) root.targetWorkspace = Number(settings.targetWorkspace) || 10
     if (settings.m365IcsUrl !== undefined) {
       calService.icsUrl = String(settings.m365IcsUrl || "")
@@ -102,14 +102,14 @@ Item {
   SystemActionService {
     id: sysService
     active: root.panelVisible
-    surfaceMonitor: root.targetMonitor
+    surfaceMonitor: root.surfaceOutput
   }
 
   // Surface Pen, Dial and touch (the surfaced daemon). Always loaded: it
   // also drives the on-screen Dial menu and the low-battery warnings.
   SurfaceService {
     id: surfService
-    displayMonitor: root.targetMonitor
+    displayMonitor: root.surfaceOutput
     onStudioRequested: function(page) {
       root.activeTab = "studio"
       root.launch()

@@ -62,7 +62,6 @@ python3 scripts/m365_calendar.py --set-ics-url "https://outlook.office365.com/ow
 
 | Key | Default | Meaning |
 |---|---|---|
-| `targetMonitor` | `eDP-1` | Output name of the Surface touchscreen |
 | `targetWorkspace` | `10` | Workspace the panel window moves to when it opens |
 | `m365IcsUrl` | empty | Published ICS URL (optional) |
 | `refreshMinutes` | `2` | Calendar sync interval |

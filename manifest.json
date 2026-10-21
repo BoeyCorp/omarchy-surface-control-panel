@@ -22,19 +22,12 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "targetMonitor": "eDP-1",
       "targetWorkspace": 10,
       "m365IcsUrl": "",
       "refreshMinutes": 2,
       "lowBattery": 20
     },
     "schema": [
-      {
-        "key": "targetMonitor",
-        "type": "string",
-        "label": "Surface touchscreen output name",
-        "defaultValue": "eDP-1"
-      },
       {
         "key": "targetWorkspace",
         "type": "integer",

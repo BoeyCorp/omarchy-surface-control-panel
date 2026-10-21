@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -79,6 +80,53 @@ def cache_dir() -> Path:
 def data_dir() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     return Path(xdg) if xdg else (Path.home() / ".local" / "share")
+
+
+def private_dir(path: Path) -> Path:
+    """Create `path` for this user only (0700). The panel keeps private data
+    here: event bodies, attendees, meeting links, and the secret ICS URL."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
+    return path
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write `text` to `path` as 0600, atomically: a reader never sees half a
+    file, and a file from an older version with wider modes is replaced."""
+    private_dir(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def tighten_private_files() -> None:
+    """Make the files that older versions wrote with the umask (often 0644)
+    private: each one is rewritten only on its next change."""
+    for path in (
+        cache_dir() / "m365_omaoutlook_events.json",
+        cache_dir() / "m365.ics",
+        config_dir() / "m365.json",
+        state_dir() / "events.json",
+    ):
+        try:
+            if path.parent.is_dir():
+                path.parent.chmod(0o700)
+            if path.is_file() and path.stat().st_mode & 0o077:
+                path.chmod(0o600)
+        except OSError:
+            pass
 
 
 def read_json_safe(path: Path) -> dict[str, Any]:
@@ -388,9 +436,7 @@ def fetch_omaoutlook_m365_events(
     window_end: dt.datetime,
 ) -> tuple[list[dict[str, Any]], str]:
     """Fetches live Microsoft 365 calendar events via the active omaoutlook session."""
-    c_dir = cache_dir()
-    c_dir.mkdir(parents=True, exist_ok=True)
-    cache_file = c_dir / "m365_omaoutlook_events.json"
+    cache_file = private_dir(cache_dir()) / "m365_omaoutlook_events.json"
 
     token = get_omaoutlook_calendar_session()
     if not token:
@@ -446,7 +492,7 @@ def fetch_omaoutlook_m365_events(
     if any_ok:
         out.sort(key=lambda e: (e["startMs"], e["endMs"]))
         try:
-            cache_file.write_text(json.dumps({"updatedMs": int(time.time() * 1000), "events": out}, indent=2) + "\n", encoding="utf-8")
+            write_private(cache_file, json.dumps({"updatedMs": int(time.time() * 1000), "events": out}, indent=2) + "\n")
         except Exception:
             pass
         return out, "live (M365)"
@@ -1180,9 +1226,7 @@ def add_local_event(
     if remote_ev:
         return remote_ev
 
-    s_dir = state_dir()
-    s_dir.mkdir(parents=True, exist_ok=True)
-    events_file = s_dir / "events.json"
+    events_file = private_dir(state_dir()) / "events.json"
     raw = read_json_safe(events_file)
     items = raw.get("events", [])
     if not isinstance(items, list):
@@ -1199,7 +1243,7 @@ def add_local_event(
         source="local",
     )
     items.append(ev)
-    events_file.write_text(json.dumps({"events": items}, indent=2) + "\n", encoding="utf-8")
+    write_private(events_file, json.dumps({"events": items}, indent=2) + "\n")
     return ev
 
 
@@ -1214,7 +1258,7 @@ def delete_local_event(event_id: str) -> bool:
         return False
     new_items = [it for it in items if str(it.get("id") or "") != target]
     if len(new_items) != len(items):
-        events_file.write_text(json.dumps({"events": new_items}, indent=2) + "\n", encoding="utf-8")
+        write_private(events_file, json.dumps({"events": new_items}, indent=2) + "\n")
         return True
     return False
 
@@ -1360,19 +1404,15 @@ def paste_ics_from_clipboard() -> bool:
     ):
         return False
 
-    c_dir = config_dir()
-    c_dir.mkdir(parents=True, exist_ok=True)
-    cfg_file = c_dir / "m365.json"
+    cfg_file = config_dir() / "m365.json"
     cfg = read_json_safe(cfg_file)
     cfg["icsUrl"] = raw_text
-    cfg_file.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    write_private(cfg_file, json.dumps(cfg, indent=2) + "\n")
     return True
 
 
 def fetch_ics_text(ics_url: str) -> tuple[str, str]:
-    c_dir = cache_dir()
-    c_dir.mkdir(parents=True, exist_ok=True)
-    cached_ics = c_dir / "m365.ics"
+    cached_ics = private_dir(cache_dir()) / "m365.ics"
 
     url = ics_url.strip()
     if url.startswith("webcal://"):
@@ -1387,7 +1427,7 @@ def fetch_ics_text(ics_url: str) -> tuple[str, str]:
             with urllib.request.urlopen(req, timeout=8) as resp:
                 body = resp.read().decode("utf-8", errors="replace")
                 if "BEGIN:VCALENDAR" in body:
-                    cached_ics.write_text(body, encoding="utf-8")
+                    write_private(cached_ics, body)
                     return body, "live"
         except Exception as exc:
             if cached_ics.is_file():
@@ -1463,6 +1503,7 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
 
 
 def main(argv: list[str] | None = None) -> int:
+    tighten_private_files()
     parser = argparse.ArgumentParser(description="M365 Calendar & Omaoutlook bridge")
     parser.add_argument("--ics-url", default="", help="Microsoft 365 Published ICS URL")
     parser.add_argument(
@@ -1490,12 +1531,10 @@ def main(argv: list[str] | None = None) -> int:
         paste_ics_from_clipboard()
 
     if args.set_ics_url is not None:
-        c_dir = config_dir()
-        c_dir.mkdir(parents=True, exist_ok=True)
-        cfg_file = c_dir / "m365.json"
+        cfg_file = config_dir() / "m365.json"
         cfg = read_json_safe(cfg_file)
         cfg["icsUrl"] = args.set_ics_url.strip()
-        cfg_file.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        write_private(cfg_file, json.dumps(cfg, indent=2) + "\n")
 
     if args.delete_local_id:
         delete_local_event(args.delete_local_id)
