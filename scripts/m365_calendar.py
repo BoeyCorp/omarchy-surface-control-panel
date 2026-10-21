@@ -407,6 +407,10 @@ def fetch_omaoutlook_m365_events(
         "Body,Attendees,Categories,Importance,ResponseStatus,IsCancelled,Type"
     )
 
+    # The Outlook REST v2.0 API is retired for third-party app registrations,
+    # but Outlook on the web still uses it with its own session token. That
+    # token has the outlook.office.com audience, so Microsoft Graph refuses it
+    # (401 "Invalid audience"). Checked on 2026-10-21: REST v2.0 answers 200.
     urls = [
         f"https://outlook.office.com/api/v2.0/me/calendarview?startDateTime={start_iso}&endDateTime={end_iso}&$top=100&$select={select_cols}",
         f"https://outlook.office.com/api/v2.0/me/events?$top=25&$select={select_cols}",
