@@ -36,7 +36,8 @@ BarWidget {
       text: ""
       iconComponent: Component {
         SurfaceGlyph {
-          anchors.fill: parent
+          width: iconBtn.opticalSize
+          height: iconBtn.opticalSize
           color: iconBtn.active && iconBtn.useActiveColor ? iconBtn.activeColor : iconBtn.foreground
         }
       }
