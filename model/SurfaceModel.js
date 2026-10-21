@@ -5,6 +5,18 @@
 
 var PEN_NAME = "Surface Pen"
 var DIAL_NAME = "Surface Dial"
+// Bluetooth names: "Surface Pen", "Surface Slim Pen", "Surface Slim Pen 2",
+// "Surface Dial".
+var PEN_RE = /^surface (slim )?pen\b/i
+var DIAL_RE = /^surface dial\b/i
+
+// "pen", "dial", or "" for a Bluetooth device name.
+function accessoryKind(name) {
+  var text = String(name || "")
+  if (PEN_RE.test(text)) return "pen"
+  if (DIAL_RE.test(text)) return "dial"
+  return ""
+}
 
 var ACTIONS = [
   { value: "none", label: "Nothing" },
@@ -74,7 +86,7 @@ function accessoryState(kind, inputDevices, btDevices) {
   var list = btDevices || []
   for (var j = 0; j < list.length; j++) {
     var d = list[j]
-    if (d && String(d.name || "").indexOf(name) === 0 && (d.paired || d.bonded)) {
+    if (d && accessoryKind(d.name) === kind && (d.paired || d.bonded)) {
       bt = d
       break
     }
@@ -82,7 +94,7 @@ function accessoryState(kind, inputDevices, btDevices) {
   var battery = bt && bt.batteryAvailable ? Math.round(Number(bt.battery) * 100) : -1
   return {
     kind: kind,
-    name: name,
+    name: bt && bt.name ? String(bt.name) : name,
     paired: bt !== null,
     awake: awake || !!(bt && bt.connected),
     battery: battery
@@ -557,9 +569,9 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     if (!isSurfaceAccessory(btName, btIds)) continue
     var btKey = "bt:" + String(b.address || btName)
     var level = b.batteryAvailable ? Math.round(Number(b.battery) * 100) : -1
-    var isAwake = false
-    for (var prefix in (awake || {}))
-      if (awake[prefix] && btName.indexOf(prefix) === 0) isAwake = true
+    // `awake`: {pen: bool, dial: bool} from the surfaced input devices.
+    var btKind = accessoryKind(btName)
+    var isAwake = !!(btKind && awake && awake[btKind])
     var btArt = accessoryArt(btName, btIds)
     out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected || isAwake,
                address: String(b.address || ""), art: btArt.art, model: btArt.model,

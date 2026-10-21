@@ -96,9 +96,6 @@ class TestBacklightWatch(unittest.TestCase):
             self.assertIsNone(read_percent(root))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestAccessoryModels(unittest.TestCase):
     def test_parse_modalias(self) -> None:
@@ -109,3 +106,22 @@ class TestAccessoryModels(unittest.TestCase):
 
     def test_device_ids_rejects_bad_address(self) -> None:
         self.assertIsNone(device_ids("not-an-address; rm -rf"))
+
+
+class TestAgentHubRobustness(unittest.TestCase):
+    def test_null_values_in_the_cache_do_not_crash(self) -> None:
+        cache = {"todayPrompts": None, "todayCacheHitRate": None, "activeAgentCounts": {"claude": None, "codex": "2"},
+                 "providers": {}, "quotaGroups": None and []}
+        status = build_status(cache, {"Claude"})
+        self.assertEqual(status["todayPrompts"], 0)
+        self.assertEqual(status["todayCacheHitRate"], 0.0)
+        self.assertEqual(status["activeAgentCount"], 2)
+
+    def test_codex_match_needs_the_codex_program(self) -> None:
+        self.assertEqual(classify_process(["nano", "codex.txt"]), "")
+        self.assertEqual(classify_process(["git", "commit", "-m", "fix codex"]), "")
+        self.assertEqual(classify_process(["node", "/usr/bin/codex", "exec"]), "Codex")
+
+
+if __name__ == "__main__":
+    unittest.main()

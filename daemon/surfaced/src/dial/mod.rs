@@ -26,8 +26,14 @@ const DEFAULT_RESOLUTION: i32 = 3600;
 /// Tries to send the resolution report again after a failure. The report
 /// fails with EIO while the Dial is busy or not awake; the Dial then keeps
 /// the resolution from before, so a software divide is wrong.
-const CONFIGURE_RETRIES: u8 = 8;
+/// The first CONFIGURE_RETRIES tries come every CONFIGURE_RETRY_DELAY, then
+/// every CONFIGURE_SLOW_DELAY (an idle Dial sleeps). The daemon never gives
+/// up: a turn wakes the Dial, and the next try works.
+const CONFIGURE_RETRIES: u32 = 8;
 const CONFIGURE_RETRY_DELAY: Duration = Duration::from_secs(2);
+const CONFIGURE_SLOW_DELAY: Duration = Duration::from_secs(30);
+/// The shortest time between two tries when a turn starts the try early.
+const CONFIGURE_TURN_GAP: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DialStatus {
@@ -163,6 +169,17 @@ pub fn spawn(
     })
 }
 
+/// A pending try of the resolution report.
+#[derive(Clone, Copy)]
+struct Retry {
+    /// When to try next.
+    at: Instant,
+    /// When the last try failed.
+    last: Instant,
+    /// Failed tries so far.
+    tries: u32,
+}
+
 struct OpenDial {
     path: String,
     events: EventNode,
@@ -173,7 +190,7 @@ struct OpenDial {
     remainder: i32,
     /// After a failed resolution report: when to try again, and the number
     /// of tries so far.
-    configure_retry: Option<(Instant, u8)>,
+    configure_retry: Option<Retry>,
     /// When surfaced opened the Dial. Cleared after the first input, which
     /// logs the delay (the Dial wakes from sleep on the first turn).
     opened_at: Option<Instant>,
@@ -209,7 +226,7 @@ impl DialThread {
             let retry_at = self
                 .device
                 .as_ref()
-                .and_then(|d| d.configure_retry.map(|(at, _)| at));
+                .and_then(|d| d.configure_retry.map(|r| r.at));
             let deadline = match (self.engine.deadline(), retry_at) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -242,9 +259,11 @@ impl DialThread {
                 .device
                 .as_ref()
                 .and_then(|d| d.configure_retry)
-                .is_some_and(|(at, _)| at <= Instant::now())
+                .is_some_and(|r| r.at <= Instant::now())
             {
                 self.configure_device();
+                // haptics_available may have changed: tell the clients.
+                self.publish();
             }
             let overlay = self.overlays.load(Ordering::Relaxed) > 0;
             let outputs = self.engine.tick(Instant::now(), overlay);
@@ -408,7 +427,7 @@ impl DialThread {
             None => Err(std::io::ErrorKind::NotFound.into()),
         };
         device.remainder = 0;
-        let tries = device.configure_retry.map_or(0, |(_, n)| n);
+        let tries = device.configure_retry.map_or(0, |r| r.tries);
         device.configure_retry = None;
         device.units_per_detent = match result {
             Ok(()) => {
@@ -419,13 +438,24 @@ impl DialThread {
             }
             Err(e) => {
                 if device.haptics.is_some() {
-                    if tries < CONFIGURE_RETRIES {
-                        eprintln!("surfaced: dial: resolution report: {e}; trying again");
-                        device.configure_retry =
-                            Some((Instant::now() + CONFIGURE_RETRY_DELAY, tries + 1));
+                    let now = Instant::now();
+                    let delay = if tries < CONFIGURE_RETRIES {
+                        CONFIGURE_RETRY_DELAY
                     } else {
-                        eprintln!("surfaced: dial: resolution report: {e}; giving up");
+                        CONFIGURE_SLOW_DELAY
+                    };
+                    // Log the first tries, then one line in 20, not one per try.
+                    if tries < CONFIGURE_RETRIES || tries % 20 == 0 {
+                        eprintln!(
+                            "surfaced: dial: resolution report: {e}; trying again in {} s",
+                            delay.as_secs()
+                        );
                     }
+                    device.configure_retry = Some(Retry {
+                        at: now + delay,
+                        last: now,
+                        tries: tries + 1,
+                    });
                 }
                 (DEFAULT_RESOLUTION / i32::from(detents)).max(1)
             }
@@ -486,11 +516,16 @@ impl DialThread {
         }
         self.outputs(outputs);
         // A turn shows that the Dial is awake: a good time for a retry.
+        // Not sooner than CONFIGURE_TURN_GAP after the last try: a turn sends
+        // many events, and each one must not use up a try.
         if turned
             && let Some(device) = self.device.as_mut()
-            && let Some((at, _)) = device.configure_retry.as_mut()
+            && let Some(retry) = device.configure_retry.as_mut()
         {
-            *at = Instant::now();
+            let now = Instant::now();
+            if now >= retry.last + CONFIGURE_TURN_GAP && now < retry.at {
+                retry.at = now;
+            }
         }
     }
 

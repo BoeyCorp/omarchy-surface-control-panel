@@ -28,6 +28,8 @@ pub fn spawn() -> watch::Receiver<Vec<InputDevice>> {
 fn run(tx: &watch::Sender<Vec<InputDevice>>) -> std::io::Result<()> {
     let socket = udev::MonitorBuilder::new()?
         .match_subsystem("input")?
+        // The Dial's hidraw node (haptics) can appear after its input node.
+        .match_subsystem("hidraw")?
         .listen()?;
     let mut fds = libc::pollfd {
         fd: socket.as_raw_fd(),
@@ -44,16 +46,27 @@ fn run(tx: &watch::Sender<Vec<InputDevice>>) -> std::io::Result<()> {
             }
             return Err(err);
         }
-        let mut changed = socket.iter().count() > 0;
         // Collect a burst of events (one device makes several) into one scan.
+        // A hidraw event does not change the input device list, but the Dial
+        // thread must hear about it to open a late haptics node.
+        let mut hidraw = false;
+        let drain = |hidraw: &mut bool| {
+            let mut any = false;
+            for event in socket.iter() {
+                any = true;
+                *hidraw |= event.subsystem().is_some_and(|s| s == "hidraw");
+            }
+            any
+        };
+        let mut changed = drain(&mut hidraw);
         while changed {
             std::thread::sleep(SETTLE);
-            changed = socket.iter().count() > 0;
+            changed = drain(&mut hidraw);
         }
         let now = devices::scan();
         tx.send_if_modified(|current| {
             if *current == now {
-                false
+                hidraw
             } else {
                 *current = now;
                 true

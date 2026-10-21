@@ -221,7 +221,7 @@ test("accessoryList merges UPower and BlueZ, marks awake accessories, and sorts 
     { name: "Renamed Dial", address: "EE", paired: true, connected: false },
   ]
   const ids = { EE: { vendor: "045E", product: "091B" } }
-  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { "Surface Pen": true }, ids)
+  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { pen: true }, ids)
   // Only Surface accessories: by name, or by a known Surface product ID.
   assert.deepEqual(plain(list.map((a) => [a.name, a.source, a.connected, a.battery])), [
     ["Surface Arc Mouse", "UPower", true, 40],
@@ -316,4 +316,14 @@ test("accessoryPage opens the Pen or the Dial page", () => {
   assert.equal(Model.accessoryPage("slim-pen-2"), "pen")
   assert.equal(Model.accessoryPage("dial"), "dial")
   assert.equal(Model.accessoryPage("mouse"), "")
+})
+
+test("accessoryState finds the Slim Pen and the Slim Pen 2", () => {
+  for (const name of ["Surface Slim Pen", "Surface Slim Pen 2", "Surface Pen"]) {
+    const state = Model.accessoryState("pen", [], [{ name, paired: true, connected: true, batteryAvailable: true, battery: 0.5 }])
+    assert.deepEqual(plain(state), { kind: "pen", name, paired: true, awake: true, battery: 50 })
+  }
+  assert.equal(Model.accessoryKind("Surface Dial"), "dial")
+  assert.equal(Model.accessoryKind("Surface Penguin"), "")
+  assert.equal(Model.accessoryKind("Open Speaker"), "")
 })

@@ -52,6 +52,8 @@ package() {
   install -Dm755 daemon/target/release/surface-iptsd-helper -t "$pkgdir/usr/lib/omarchy-surface"
   install -Dm644 packaging/surfaced.service -t "$pkgdir/usr/lib/systemd/user"
   install -Dm644 packaging/70-surface-dial.rules -t "$pkgdir/usr/lib/udev/rules.d"
+  # Opt-in (scroll mode): see the comment in the file.
+  install -Dm644 packaging/71-surface-dial-uinput.rules -t "$pkgdir/usr/share/omarchy-surface"
   install -Dm644 packaging/com.boeycorp.omarchy-surface.policy -t "$pkgdir/usr/share/polkit-1/actions"
   install -Dm644 docs/surface/README.md -t "$pkgdir/usr/share/doc/$pkgname"
   install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"

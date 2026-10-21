@@ -566,7 +566,10 @@ fn doctor() -> Result<()> {
         Ok(_) => report("OK", "/dev/uinput is writable (Dial scroll mode)".into()),
         Err(e) => report(
             "WARN",
-            format!("/dev/uinput: {e}; the Dial scroll mode will not work"),
+            format!(
+                "/dev/uinput: {e}; the Dial scroll mode will not work. To turn it on, copy \
+                 /usr/share/omarchy-surface/71-surface-dial-uinput.rules to /etc/udev/rules.d/"
+            ),
         ),
     }
 

@@ -29,7 +29,9 @@ def classify_process(argv: list[str]) -> str:
         return "Claude"
     if prog in ("antigravity", "agy_acp_server.real.par", "localharness_external") or "antigravity-acp" in cmd:
         return "Antigravity"
-    if prog == "codex" or ("codex" in cmd and "python" not in prog):
+    # The codex CLI itself, or node running it ("node .../bin/codex ...").
+    # Not any command line that only mentions the word (an editor on codex.txt).
+    if prog == "codex" or (prog in ("node", "bun") and any(os.path.basename(a) in ("codex", "codex.js") for a in argv[1:3])):
         return "Codex"
     return ""
 
@@ -78,7 +80,7 @@ def format_reset_time(iso_str: Any, now: dt.datetime | None = None) -> str:
 
 
 def clamp_pct(value: Any) -> int:
-    return max(0, min(100, int(value)))
+    return max(0, min(100, num(value)))
 
 
 def remaining_percent(bucket: dict[str, Any]) -> int:
@@ -96,7 +98,7 @@ def session_quota(groups: list[dict[str, Any]], match: Any, bucket_hint: str) ->
     for group in groups:
         if not match(group.get("name", "").lower()):
             continue
-        for bucket in group.get("buckets", []):
+        for bucket in group.get("buckets") or []:
             if bucket.get("window") in ("5h", "session") or bucket_hint in str(bucket.get("id", "")):
                 left = remaining_percent(bucket)
     return left
@@ -111,11 +113,11 @@ def is_antigravity_group(name: str) -> bool:
 
 
 def provider_groups(cache: dict[str, Any], provider: str) -> list[dict[str, Any]]:
-    data = cache.get("providers", {}).get(provider) or cache.get(f"{provider}Data") or {}
+    data = cache.get("providers") or {}.get(provider) or cache.get(f"{provider}Data") or {}
     groups = list(data.get("quotaGroups") or [])
     if groups:
         return groups
-    for group in cache.get("quotaGroups", []):
+    for group in cache.get("quotaGroups") or []:
         name = group.get("name", "").lower()
         if provider == "claude" and is_claude_group(name):
             groups.append(group)
@@ -147,23 +149,31 @@ def bucket_view(bucket: dict[str, Any], group_color: str, now: dt.datetime | Non
     }
 
 
+def num(value: Any, kind: type = int) -> Any:
+    """A number from the cache: null, text, or junk becomes 0."""
+    try:
+        return kind(value or 0)
+    except (TypeError, ValueError):
+        return kind(0)
+
+
 def provider_overview(cache: dict[str, Any], provider: str, default_model: str,
                       counts: dict[str, Any], now: dt.datetime | None) -> dict[str, Any]:
-    data = cache.get("providers", {}).get(provider) or cache.get(f"{provider}Data") or {}
-    status = cache.get("quotaStatus", {}).get(provider) or {}
+    data = cache.get("providers") or {}.get(provider) or cache.get(f"{provider}Data") or {}
+    status = cache.get("quotaStatus") or {}.get(provider) or {}
     model = data.get("currentModel") or default_model
     if str(model).startswith("<"):
         model = default_model
     return {
         "model": model,
-        "activeCount": int(counts.get(provider, 0)),
+        "activeCount": num(counts.get(provider)),
         "state": status.get("state", "ok"),
         "message": status.get("message", ""),
         "quotaGroups": [
             {
                 "name": group.get("name", ""),
                 "color": group.get("color", ""),
-                "buckets": [bucket_view(b, group.get("color", ""), now) for b in group.get("buckets", [])],
+                "buckets": [bucket_view(b, group.get("color", ""), now) for b in group.get("buckets") or []],
             }
             for group in provider_groups(cache, provider)
         ],
@@ -181,17 +191,18 @@ def top_tools(tool_usage: Any) -> list[dict[str, Any]]:
 
 def build_status(cache: dict[str, Any], running: set[str], now: dt.datetime | None = None) -> dict[str, Any]:
     running = set(running)
-    counts = cache.get("activeAgentCounts", {})
+    counts = cache.get("activeAgentCounts") or {}
     if not isinstance(counts, dict):
         counts = {"claude": 0, "antigravity": 0, "codex": 0}
-    states = cache.get("agentStates", {})
+    states = cache.get("agentStates") or {}
     for key, name in (("claude", "Claude"), ("antigravity", "Antigravity"), ("codex", "Codex")):
         if states.get(key, {}).get("active"):
             running.add(name)
-    count = sum(counts.values()) or len(running)
+    # The count and the summary agree: never fewer than the names shown.
+    count = max(sum(num(v) for v in counts.values()), len(running))
     active_names = [name for name in AGENT_ORDER if name in running]
 
-    groups = cache.get("quotaGroups", [])
+    groups = cache.get("quotaGroups") or []
     by_agent = cache.get("todayTokensByAgent")
     if not isinstance(by_agent, dict):
         by_agent = {"claude": 0, "antigravity": 0, "codex": 0}
@@ -202,19 +213,19 @@ def build_status(cache: dict[str, Any], running: set[str], now: dt.datetime | No
         "activeSummary": " + ".join(active_names) + " Active" if active_names else "Idle",
         "claudeQuotaLeft": session_quota(groups, is_claude_group, "5"),
         "antigravityQuotaLeft": session_quota(groups, is_antigravity_group, "5h"),
-        "todayPrompts": int(cache.get("todayPrompts", 0)),
-        "todaySteps": int(cache.get("todaySteps", 0)),
-        "todayTotalTokens": int(cache.get("todayTotalTokens", 0)),
-        "totalPrompts": int(cache.get("totalPrompts", 0)),
-        "todayCacheHitRate": float(cache.get("todayCacheHitRate", 0.0)),
-        "todayCacheReadTokens": int(cache.get("todayCacheReadTokens", 0)),
+        "todayPrompts": num(cache.get("todayPrompts")),
+        "todaySteps": num(cache.get("todaySteps")),
+        "todayTotalTokens": num(cache.get("todayTotalTokens")),
+        "totalPrompts": num(cache.get("totalPrompts")),
+        "todayCacheHitRate": num(cache.get("todayCacheHitRate"), float),
+        "todayCacheReadTokens": num(cache.get("todayCacheReadTokens")),
         "todayTokensByAgent": by_agent,
         "activeAgentCounts": counts,
-        "activeSessions": cache.get("activeSessions", []),
+        "activeSessions": cache.get("activeSessions") or [],
         "claudeOverview": overviews["claude"],
         "antigravityOverview": overviews["antigravity"],
         "codexOverview": overviews["codex"],
-        "topTools": top_tools(cache.get("toolUsage", {})),
+        "topTools": top_tools(cache.get("toolUsage") or {}),
     }
 
 

@@ -165,10 +165,19 @@ Item {
 
   // Timed events for one day, laid out side by side where they overlap.
   // Returns [{ ev, s, e, col, cols }], with s/e clipped to the day.
+  // The wall-clock hour (0..24) of `ms` in `day`. The grid has 24 equal
+  // rows, so a DST day (23 or 25 hours long) must not use ms / 3600000.
+  function hourOf(ms, day) {
+    if (ms <= day.startMs) return 0
+    if (ms >= day.endMs) return 24
+    var d = new Date(ms)
+    return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600
+  }
+
   function layoutDay(day, map) {
     var m = map || ({})
-    var prevKey = root.shiftKey(day.key, -1)
-    var pool = (Array.isArray(m[day.key]) ? m[day.key] : []).concat(Array.isArray(m[prevKey]) ? m[prevKey] : [])
+    // groupEventsByDate puts an event under each day that it covers.
+    var pool = Array.isArray(m[day.key]) ? m[day.key] : []
     var items = []
     for (var i = 0; i < pool.length; i++) {
       var ev = pool[i]
@@ -240,13 +249,13 @@ Item {
     var today = null
     for (var i = 0; i < root.weekDays.length; i++) if (root.weekDays[i].isToday) today = root.weekDays[i]
     if (today) {
-      hour = (root.nowMs - today.startMs) / 3600000 - 1.5
+      hour = root.hourOf(root.nowMs, today) - 1.5
     } else {
       var first = 24
       for (var d = 0; d < root.weekDays.length; d++) {
         var blocks = root.layoutDay(root.weekDays[d], root.eventsByDate)
         for (var b = 0; b < blocks.length; b++) {
-          first = Math.min(first, (blocks[b].s - root.weekDays[d].startMs) / 3600000)
+          first = Math.min(first, root.hourOf(blocks[b].s, root.weekDays[d]))
         }
       }
       if (first < 24) hour = first - 0.5
@@ -814,9 +823,9 @@ Item {
                       readonly property real slotW: dayCol.width / Math.max(1, modelData.cols)
                       readonly property var people: Array.isArray(ev.attendees) ? ev.attendees : []
                       x: modelData.col * slotW
-                      y: root.gridTopPad + (modelData.s - dayCol.day.startMs) / 3600000 * root.hourHeight + 1
+                      y: root.gridTopPad + root.hourOf(modelData.s, dayCol.day) * root.hourHeight + 1
                       width: Math.max(Style.space(12), slotW - Style.space(4))
-                      height: Math.max(Style.space(20), (modelData.e - modelData.s) / 3600000 * root.hourHeight - Style.space(2))
+                      height: Math.max(Style.space(20), (root.hourOf(modelData.e, dayCol.day) - root.hourOf(modelData.s, dayCol.day)) * root.hourHeight - Style.space(2))
                       // Smaller corners on narrow or short blocks, so they stay rectangles.
                       radius: Math.min(Style.space(6), width / 4, height / 4)
                       color: blockArea.pressed ? Qt.darker(tint, 1.15) : tint
@@ -900,7 +909,7 @@ Item {
                   // Current time line
                   Item {
                     visible: dayCol.day.isToday
-                    y: root.gridTopPad + (root.nowMs - dayCol.day.startMs) / 3600000 * root.hourHeight
+                    y: root.gridTopPad + root.hourOf(root.nowMs, dayCol.day) * root.hourHeight
                     width: parent.width
                     height: 1
                     z: 10
@@ -932,7 +941,7 @@ Item {
               }
               visible: !!today
               x: Style.space(4)
-              y: today ? root.gridTopPad + (root.nowMs - today.startMs) / 3600000 * root.hourHeight - height / 2 : 0
+              y: today ? root.gridTopPad + root.hourOf(root.nowMs, today) * root.hourHeight - height / 2 : 0
               z: 11
               width: root.gutterWidth - Style.space(8)
               height: Style.space(18)

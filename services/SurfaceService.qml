@@ -234,7 +234,7 @@ Item {
 
   readonly property var upowerDevices: UPower.devices ? UPower.devices.values : []
   readonly property var accessories: Model.accessoryList(upowerDevices, btDevices, accessorySeen,
-    { "Surface Pen": pen.awake, "Surface Dial": dialConnected }, accessoryIds)
+    { pen: pen.awake, dial: dialConnected }, accessoryIds)
 
   // Bluetooth product IDs by address, for the exact model of each drawing.
   // BlueZ keeps them for paired devices, so each address needs one query.
@@ -298,7 +298,11 @@ Item {
     var text = Math.round(Number(d.percentage || 0) * 100) + "%"
     if (!UPower.onBattery) return text + " · on AC power"
     var secs = Number(d.timeToEmpty || 0)
-    if (secs > 0) text += " · " + Math.floor(secs / 3600) + " h " + Math.round((secs % 3600) / 60) + " min left"
+    if (secs > 0) {
+      // Whole minutes first, so 3599 s is "1 h 0 min", not "0 h 60 min".
+      var mins = Math.round(secs / 60)
+      text += " · " + Math.floor(mins / 60) + " h " + (mins % 60) + " min left"
+    }
     return text
   }
 
@@ -332,7 +336,14 @@ Item {
     if (root.powerBusy || !root.deviceInfo || !root.deviceInfo.power || !root.deviceInfo.power.tlp) return
     root.powerBusy = true
     root.powerError = ""
-    powerProc.command = ["pkexec", "tlp", String(profile)]
+    // Only the 3 profiles: pkexec runs tlp as root, and tlp has other
+    // subcommands (setcharge, discharge, ...).
+    var value = String(profile)
+    if (!Model.POWER_PROFILES.some(function(p) { return p.value === value })) {
+      root.powerBusy = false
+      return
+    }
+    powerProc.command = ["pkexec", "tlp", value]
     powerProc.running = true
   }
 

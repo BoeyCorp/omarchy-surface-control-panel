@@ -142,13 +142,23 @@ Item {
       onRead: function(chunk) { deckLoader.buf += chunk }
     }
     onStarted: deckLoader.buf = ""
+    // True after a bad deck.json: load the default deck instead.
+    property bool fallback: false
     onExited: function(code) {
       var raw = deckLoader.buf.trim()
       deckLoader.buf = ""
-      if (code !== 0 || !raw) return
-      try {
-        root.deckData = JSON.parse(raw)
-      } catch (e) {}
+      var data = null
+      if (code === 0 && raw) {
+        try { data = JSON.parse(raw) } catch (e) {}
+      }
+      if (data && typeof data === "object") {
+        root.deckData = data
+      } else if (!deckLoader.fallback) {
+        console.warn("SurfaceControlPanel: " + root.userDeckPath + " is not valid JSON; using the default deck")
+        deckLoader.fallback = true
+        deckLoader.command = ["cat", root.defaultDeckPath]
+        Qt.callLater(function() { deckLoader.running = true })
+      }
     }
   }
 

@@ -80,7 +80,12 @@ impl Worker {
 
     fn run_job(&mut self, job: Job) {
         match job {
-            Job::Config(config) => self.config = config,
+            Job::Config(config) => {
+                self.config = config;
+                // A config change is a new chance for /dev/uinput (for example
+                // after the udev rule was installed): try the wheel again.
+                self.wheel_error = false;
+            }
             Job::Rotate { steps: 0, .. } => {}
             Job::Rotate { mode, steps } => self.rotate(mode, steps),
             Job::Press { mode } => self.press(mode),
@@ -141,9 +146,7 @@ impl Worker {
                 } else {
                     &self.config.custom.counterclockwise
                 };
-                for _ in 0..count.min(MAX_REPEAT) {
-                    shell(command);
-                }
+                shell_detached(command.clone(), count.min(MAX_REPEAT));
             }
         }
     }
@@ -153,7 +156,7 @@ impl Worker {
             DialMode::Volume => exec("omarchy-audio-output-volume", &["mute-toggle"]),
             DialMode::Media => exec("omarchy-shell", &["media", "playPause"]),
             DialMode::Zoom => hypr_lua("eval", "hl.config({ cursor = { zoom_factor = 1 } })"),
-            DialMode::Custom => shell(&self.config.custom.press.clone()),
+            DialMode::Custom => shell_detached(self.config.custom.press.clone(), 1),
             DialMode::Brightness | DialMode::Scroll | DialMode::Workspace | DialMode::UndoRedo => {}
         }
     }
@@ -164,7 +167,11 @@ impl Worker {
                 Ok(wheel) => self.wheel = Some(wheel),
                 Err(e) => {
                     // Report once. The udev rule gives the user access to /dev/uinput.
-                    eprintln!("surfaced: dial: cannot create the scroll wheel (/dev/uinput): {e}");
+                    eprintln!(
+                        "surfaced: dial: cannot create the scroll wheel (/dev/uinput): {e}; \
+                         to turn on scroll mode, copy /usr/share/omarchy-surface/71-surface-dial-uinput.rules \
+                         to /etc/udev/rules.d/"
+                    );
                     self.wheel_error = true;
                 }
             }
@@ -192,9 +199,22 @@ fn exec(program: &str, args: &[&str]) {
     }
 }
 
-fn shell(command: &str) {
-    if !command.trim().is_empty() {
-        exec("sh", &["-c", command]);
+/// Run a custom command from the config in its own thread, `repeat` times
+/// in order. The action thread does not wait: a slow command (or one that
+/// opens a window and stays) must not freeze the Dial.
+fn shell_detached(command: String, repeat: i32) {
+    if command.trim().is_empty() || repeat <= 0 {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("dial-custom".into())
+        .spawn(move || {
+            for _ in 0..repeat {
+                exec("sh", &["-c", &command]);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("surfaced: dial: custom command: {e}");
     }
 }
 

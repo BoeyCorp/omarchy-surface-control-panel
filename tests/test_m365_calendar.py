@@ -28,6 +28,9 @@ from scripts.m365_calendar import (
     snappy_decompress,
     unfold_ics_lines,
     unwrap_redirect_url,
+    body_from_source as _body,
+    fetch_ics_text,
+    m365_pages,
 )
 
 
@@ -658,6 +661,110 @@ class TestPrivateFiles(unittest.TestCase):
             d.mkdir(mode=0o755)
             private_dir(d)
             self.assertEqual(d.stat().st_mode & 0o777, 0o700)
+
+class TestReviewFixes(unittest.TestCase):
+    UTC = dt.timezone.utc
+
+    def window(self, y1, m1, d1, y2, m2, d2):
+        return dt.datetime(y1, m1, d1, tzinfo=self.UTC), dt.datetime(y2, m2, d2, 23, 59, tzinfo=self.UTC)
+
+    def test_redirect_to_unsafe_scheme_stays_plain_text(self) -> None:
+        html = '<a href="https://www.google.com/url?q=file:///etc/passwd">Agenda</a>'
+        plain, rich = _body(html, is_html=True)
+        self.assertEqual(plain, "Agenda")
+        self.assertNotIn("<a", rich)
+        js = '<a href="https://eu.safelinks.protection.outlook.com/?url=javascript%3Aalert(1)">Go</a>'
+        self.assertNotIn("<a", _body(js, is_html=True)[1])
+
+    def test_lookalike_redirect_host_is_not_unwrapped(self) -> None:
+        url = "https://evilgoogle.com/url?q=https://example.com"
+        self.assertEqual(unwrap_redirect_url(url), url)
+        self.assertEqual(unwrap_redirect_url("https://www.google.com/url?q=https://example.com"), "https://example.com")
+
+    def test_ics_url_must_be_web(self) -> None:
+        body, state = fetch_ics_text("file:///etc/passwd")
+        self.assertEqual(body, "")
+        self.assertTrue(state.startswith("error"))
+
+    def test_m365_pages_follows_next_link_on_the_api_host_only(self) -> None:
+        pages = {
+            "https://outlook.office.com/api/v2.0/a": {"value": [1], "@odata.nextLink": "https://outlook.office.com/api/v2.0/b"},
+            "https://outlook.office.com/api/v2.0/b": {"value": [2], "@odata.nextLink": "https://evil.example/c"},
+        }
+        got = [p["value"][0] for p in m365_pages(pages.__getitem__, "https://outlook.office.com/api/v2.0/a")]
+        self.assertEqual(got, [1, 2])
+
+    def test_recurrence_id_replaces_one_occurrence(self) -> None:
+        ics = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:series-1
+SUMMARY:Standup
+DTSTART:20261019T090000Z
+DTEND:20261019T091500Z
+RRULE:FREQ=DAILY;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:series-1
+RECURRENCE-ID:20261020T090000Z
+SUMMARY:Standup (moved)
+DTSTART:20261020T140000Z
+DTEND:20261020T141500Z
+END:VEVENT
+END:VCALENDAR
+"""
+        events = parse_ics_events(ics, *self.window(2026, 10, 18, 2026, 10, 25))
+        got = sorted((e["dateKey"], e["title"], e["startMs"]) for e in events)
+        self.assertEqual([g[:2] for g in got], [
+            ("2026-10-19", "Standup"), ("2026-10-20", "Standup (moved)"), ("2026-10-21", "Standup")])
+        moved = int(dt.datetime(2026, 10, 20, 14, 0, tzinfo=self.UTC).timestamp() * 1000)
+        self.assertEqual(got[1][2], moved)
+
+    def test_cancelled_status_is_marked(self) -> None:
+        ics = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:c-1
+SUMMARY:Canceled: Review
+STATUS:CANCELLED
+DTSTART:20261020T090000Z
+DTEND:20261020T100000Z
+END:VEVENT
+END:VCALENDAR
+"""
+        [ev] = parse_ics_events(ics, *self.window(2026, 10, 18, 2026, 10, 25))
+        self.assertTrue(ev["isCancelled"])
+
+    def test_monthly_by_position_and_yearly(self) -> None:
+        ics = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:m-1
+SUMMARY:All hands
+DTSTART:20261013T090000Z
+DTEND:20261013T100000Z
+RRULE:FREQ=MONTHLY;BYDAY=2TU;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:m-2
+SUMMARY:Month end
+DTSTART:20261030T090000Z
+DTEND:20261030T093000Z
+RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=2
+END:VEVENT
+BEGIN:VEVENT
+UID:y-1
+SUMMARY:Anniversary
+DTSTART;VALUE=DATE:20251105
+DTEND;VALUE=DATE:20251106
+RRULE:FREQ=YEARLY
+END:VEVENT
+END:VCALENDAR
+"""
+        events = parse_ics_events(ics, *self.window(2026, 10, 1, 2027, 1, 31))
+        by = {}
+        for e in events:
+            by.setdefault(e["title"], []).append(e["dateKey"])
+        self.assertEqual(by["All hands"], ["2026-10-13", "2026-11-10", "2026-12-08"])
+        self.assertEqual(by["Month end"], ["2026-10-30", "2026-11-27"])
+        self.assertEqual(by["Anniversary"], ["2026-11-05"])
 
 if __name__ == "__main__":
     unittest.main()

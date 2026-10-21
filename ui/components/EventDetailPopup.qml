@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
+import "../../model/CalendarModel.js" as CalendarModel
 
 // Full details of one calendar event, shown over the whole panel.
 // Opened by calendarService.showEventDetails(ev); tap outside the card,
@@ -72,12 +73,14 @@ Item {
     return "No response"
   }
 
-  // Teams join links open in the Teams app; all other links open in the browser.
+  // Teams join links open in the Teams app; other web and mail links open in
+  // the browser or the mail app. Any other scheme (file:, javascript:, a
+  // custom handler) does nothing: event bodies come from other people.
   function openLink(url) {
-    var link = String(url || "")
+    var link = String(url || "").trim()
     if (link === "") return
-    if (link.indexOf("teams.microsoft.com/l/meetup-join") !== -1 && calendarService) calendarService.joinTeamsMeeting(link)
-    else Qt.openUrlExternally(link)
+    if (CalendarModel.isTeamsUrl(link) && link.indexOf("/l/meetup-join") !== -1 && calendarService) calendarService.joinTeamsMeeting(link)
+    else if (CalendarModel.isWebUrl(link) || /^mailto:[^\s]+$/i.test(link)) Qt.openUrlExternally(link)
   }
 
   function close() {

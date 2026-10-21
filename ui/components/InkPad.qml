@@ -94,7 +94,9 @@ ColumnLayout {
 
   function save() {
     var path = root.notesDir + "/surface-note-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
-    ink.grabToImage(function(result) {
+    // Grab the card, not the canvas: the canvas is transparent, so a PNG of
+    // it alone has no background.
+    paper.grabToImage(function(result) {
       var ok = result.saveToFile(path)
       Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel",
         ok ? "Note saved" : "Note not saved", ok ? path : ("Could not write " + path)])
@@ -103,6 +105,7 @@ ColumnLayout {
 
   // ----------------------------------------------------------------- canvas
   Rectangle {
+    id: paper
     Layout.fillWidth: true
     Layout.fillHeight: true
     radius: Style.space(8)

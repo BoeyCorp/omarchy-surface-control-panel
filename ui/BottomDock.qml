@@ -49,11 +49,16 @@ Rectangle {
     xAxis.enabled: true
     yAxis.enabled: false
     property real startX: 0
+    // The last position during the drag: on release the centroid resets,
+    // so it cannot give the direction.
+    property real lastX: 0
+    onCentroidChanged: if (active) lastX = centroid.position.x
     onActiveChanged: {
       if (active) {
         startX = centroid.position.x
+        lastX = startX
       } else {
-        var dx = centroid.position.x - startX
+        var dx = lastX - startX
         if (Math.abs(dx) > 30) {
           if (dx < 0) {
             root.cycleTab(true)

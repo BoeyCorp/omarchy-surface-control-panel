@@ -144,6 +144,10 @@ Item {
     _pending = ({})
     ready = false
     dialMenu = null
+    // surfaced is gone: its device and Dial state is no longer true.
+    status = null
+    devices = []
+    dial = null
     for (var id in waiting)
       if (waiting[id]) waiting[id](null, "surfaced closed the connection")
   }

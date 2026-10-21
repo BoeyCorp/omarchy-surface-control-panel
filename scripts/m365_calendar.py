@@ -430,6 +430,22 @@ def normalize_m365_rest_item(
     )
 
 
+M365_PAGE_SIZE = 250
+M365_MAX_PAGES = 12
+
+
+def m365_pages(get_json: Any, url: str, max_pages: int = M365_MAX_PAGES) -> Any:
+    """Yield each page of an Outlook REST list, following @odata.nextLink.
+    Only links on the same API host are followed, so the token never goes
+    to another host."""
+    for _ in range(max_pages):
+        payload = get_json(url)
+        yield payload
+        url = str(payload.get("@odata.nextLink") or "")
+        if not url.startswith("https://outlook.office.com/api/"):
+            return
+
+
 def fetch_omaoutlook_m365_events(
     local_tz: dt.tzinfo,
     window_start: dt.datetime,
@@ -457,37 +473,54 @@ def fetch_omaoutlook_m365_events(
     # but Outlook on the web still uses it with its own session token. That
     # token has the outlook.office.com audience, so Microsoft Graph refuses it
     # (401 "Invalid audience"). Checked on 2026-10-21: REST v2.0 answers 200.
-    urls = [
-        f"https://outlook.office.com/api/v2.0/me/calendarview?startDateTime={start_iso}&endDateTime={end_iso}&$top=100&$select={select_cols}",
-        f"https://outlook.office.com/api/v2.0/me/events?$top=25&$select={select_cols}",
-    ]
+    # calendarview, sorted by start, every page: a window of 240 days holds
+    # more than one page, and the first page alone would drop later events.
+    calendar_url = (
+        f"https://outlook.office.com/api/v2.0/me/calendarview?startDateTime={start_iso}&endDateTime={end_iso}"
+        f"&$orderby=Start/DateTime&$top={M365_PAGE_SIZE}&$select={select_cols}"
+    )
+    fallback_url = f"https://outlook.office.com/api/v2.0/me/events?$top=25&$select={select_cols}"
 
     out: list[dict[str, Any]] = []
-    seen: set[tuple[str, int]] = set()
-    any_ok = False
+    seen: set[str] = set()
 
-    for url in urls:
+    def get_json(url: str) -> dict[str, Any]:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="html"',
+            },
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    def take(payload: dict[str, Any]) -> None:
+        for raw_item in payload.get("value", []):
+            ev = normalize_m365_rest_item(raw_item, local_tz, window_start, window_end)
+            if not ev:
+                continue
+            # Each occurrence of a series has its own Id.
+            key = str(ev.get("id") or "") or f'{ev["title"]}|{ev["startMs"]}'
+            if key not in seen:
+                seen.add(key)
+                out.append(ev)
+
+    any_ok = False
+    try:
+        for payload in m365_pages(get_json, calendar_url):
+            take(payload)
+            any_ok = True
+    except Exception:
+        pass
+    if not any_ok:
+        # calendarview failed: the 25 most recent events are better than none.
         try:
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/json",
-                    "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="html"',
-                },
-            )
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-                any_ok = True
-                for raw_item in payload.get("value", []):
-                    ev = normalize_m365_rest_item(raw_item, local_tz, window_start, window_end)
-                    if ev:
-                        key = (ev["title"], ev["startMs"])
-                        if key not in seen:
-                            seen.add(key)
-                            out.append(ev)
+            take(get_json(fallback_url))
+            any_ok = True
         except Exception:
-            continue
+            pass
 
     if any_ok:
         out.sort(key=lambda e: (e["startMs"], e["endMs"]))
@@ -700,7 +733,7 @@ def parse_ics_events(
 ) -> list[dict[str, Any]]:
     local_tz = window_start.tzinfo or dt.timezone.utc
     lines = unfold_ics_lines(ics_text)
-    events: list[dict[str, Any]] = []
+    blocks: list[tuple[dict[str, str], dict[str, str], list[str]]] = []
     in_event = False
     props: dict[str, str] = {}
     prop_params: dict[str, str] = {}
@@ -715,8 +748,7 @@ def parse_ics_events(
             continue
         if line == "END:VEVENT":
             in_event = False
-            ev = build_event_from_props(props, prop_params, exdate_lines, window_start, window_end, local_tz)
-            events.extend(ev)
+            blocks.append((props, prop_params, exdate_lines))
             continue
         if in_event and ":" in line:
             key_part, val_part = line.split(":", 1)
@@ -727,6 +759,22 @@ def parse_ics_events(
                 props[base_key] = val_part
                 prop_params[base_key] = key_part
 
+    # A VEVENT with RECURRENCE-ID replaces one occurrence of the series with
+    # the same UID (a moved or cancelled meeting). Drop that occurrence from
+    # the series; the replacement VEVENT shows on its own.
+    overridden: dict[str, set[int]] = {}
+    for b_props, b_params, _ in blocks:
+        raw_rid = b_props.get("RECURRENCE-ID", "").strip()
+        if not raw_rid:
+            continue
+        rid = parse_ics_datetime(raw_rid, local_tz, tzid_from_params(b_params.get("RECURRENCE-ID", "")))
+        if rid:
+            overridden.setdefault(b_props.get("UID", ""), set()).add(int(rid.timestamp()))
+
+    events: list[dict[str, Any]] = []
+    for b_props, b_params, b_exdates in blocks:
+        skip = set() if b_props.get("RECURRENCE-ID") else overridden.get(b_props.get("UID", ""), set())
+        events.extend(build_event_from_props(b_props, b_params, b_exdates, window_start, window_end, local_tz, skip))
     return events
 
 
@@ -737,6 +785,7 @@ def build_event_from_props(
     window_start: dt.datetime,
     window_end: dt.datetime,
     local_tz: dt.tzinfo,
+    overridden: set[int] | None = None,
 ) -> list[dict[str, Any]]:
     raw_dtstart = props.get("DTSTART", "").strip()
     if not raw_dtstart:
@@ -794,7 +843,8 @@ def build_event_from_props(
         props.get("ORGANIZER", ""),
     )
 
-    excluded_timestamps: set[int] = set()
+    # Occurrences that a RECURRENCE-ID VEVENT replaces count as excluded.
+    excluded_timestamps: set[int] = set(overridden or ())
     excluded_dates: set[str] = set()
     for exline in exdate_lines:
         if ":" not in exline:
@@ -874,9 +924,13 @@ def build_event_from_props(
                 if not target_wds or cur.weekday() in target_wds:
                     occurrences.append(cur)
                 cur += dt.timedelta(days=interval)
+        elif freq in ("MONTHLY", "YEARLY"):
+            occurrences = monthly_occurrences(dtstart, rrule_parts, freq, interval, count, effective_end)
 
     occurrences = [occ for occ in occurrences if not is_excluded(occ)]
     occurrences.sort()
+
+    cancelled = props.get("STATUS", "").strip().upper() == "CANCELLED"
 
     results: list[dict[str, Any]] = []
     for occ_src in occurrences:
@@ -897,9 +951,74 @@ def build_event_from_props(
                 is_all_day=is_all_day,
                 organizer=organizer,
                 description=description,
+                details={"isCancelled": True} if cancelled else None,
             )
         )
     return results
+
+
+def nth_weekday(year: int, month: int, weekday: int, n: int) -> dt.date | None:
+    """The n-th `weekday` (0 = Monday) of a month; n < 0 counts from the end
+    ("-1FR" is the last Friday). None if the month has no such day."""
+    if n > 0:
+        first = dt.date(year, month, 1)
+        day = first + dt.timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+    else:
+        nxt = dt.date(year + (month == 12), month % 12 + 1, 1)
+        last = nxt - dt.timedelta(days=1)
+        day = last - dt.timedelta(days=(last.weekday() - weekday) % 7 + 7 * (-n - 1))
+    return day if day.month == month else None
+
+
+def monthly_occurrences(
+    dtstart: dt.datetime,
+    rule: dict[str, str],
+    freq: str,
+    interval: int,
+    count: int,
+    end: dt.datetime,
+    limit: int = 120,
+) -> list[dt.datetime]:
+    """FREQ=MONTHLY (BYMONTHDAY, or BYDAY with a position such as "2TU" or
+    "-1FR") and FREQ=YEARLY (the DTSTART date, or BYMONTH with those)."""
+    step = interval * (12 if freq == "YEARLY" else 1)
+    months = [int(m) for m in rule.get("BYMONTH", "").split(",") if m.strip().lstrip("-").isdigit()]
+    monthdays = [int(d) for d in rule.get("BYMONTHDAY", "").split(",") if d.strip().lstrip("-").isdigit()]
+    bydays: list[tuple[int, int]] = []
+    for item in rule.get("BYDAY", "").split(","):
+        item = item.strip().upper()
+        m = re.match(r"^([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)$", item)
+        if m:
+            pos = int(m.group(1)) if m.group(1) else int(rule.get("BYSETPOS", "1") or 1)
+            bydays.append((pos, WEEKDAYS[m.group(2)]))
+
+    out: list[dt.datetime] = []
+    year, month = dtstart.year, dtstart.month
+    for _ in range(limit * 2):
+        target_months = months if (freq == "YEARLY" and months) else [month]
+        for mon in target_months:
+            dates: list[dt.date] = []
+            if bydays:
+                dates = [d for pos, wd in bydays if (d := nth_weekday(year, mon, wd, pos))]
+            else:
+                last_day = (dt.date(year + (mon == 12), mon % 12 + 1, 1) - dt.timedelta(days=1)).day
+                for md in monthdays or [dtstart.day]:
+                    day = md if md > 0 else last_day + md + 1
+                    if 1 <= day <= last_day:
+                        dates.append(dt.date(year, mon, day))
+            for date in sorted(set(dates)):
+                cand = dt.datetime.combine(date, dtstart.time()).replace(tzinfo=dtstart.tzinfo)
+                if cand < dtstart:
+                    continue
+                if cand > end or len(out) >= min(count, limit):
+                    return out
+                out.append(cand)
+        month += step
+        year += (month - 1) // 12
+        month = (month - 1) % 12 + 1
+        if dt.datetime(year, month, 1, tzinfo=dtstart.tzinfo) > end:
+            break
+    return out
 
 
 def format_clock(value: dt.datetime) -> str:
@@ -927,13 +1046,28 @@ def unwrap_redirect_url(url: str) -> str:
         parsed = urllib.parse.urlparse(url)
     except Exception:
         return url
-    host = parsed.netloc.lower()
+    host = (parsed.hostname or "").lower()
     query = urllib.parse.parse_qs(parsed.query)
-    if host.endswith("google.com") and parsed.path == "/url" and query.get("q"):
+    if host_matches(host, "google.com") and parsed.path == "/url" and query.get("q"):
         return query["q"][0]
-    if host.endswith("safelinks.protection.outlook.com") and query.get("url"):
+    if host_matches(host, "safelinks.protection.outlook.com") and query.get("url"):
         return query["url"][0]
     return url
+
+
+def host_matches(host: str, domain: str) -> bool:
+    """True for `domain` itself or a subdomain ("www.google.com"), not for a
+    look-alike that only ends with the same letters ("evilgoogle.com")."""
+    return host == domain or host.endswith("." + domain)
+
+
+SAFE_LINK_SCHEMES = ("http://", "https://", "mailto:")
+
+
+def is_safe_link(url: str) -> bool:
+    """Only web and mail links become clickable. file:, javascript:, and
+    custom handlers stay plain text."""
+    return str(url or "").strip().lower().startswith(SAFE_LINK_SCHEMES)
 
 
 def short_url_label(url: str, limit: int = 60) -> str:
@@ -971,7 +1105,7 @@ class _BodyHtmlParser(HTMLParser):
         elif tag == "a":
             href, self.href = self.href, ""
             label = re.sub(r"\s+", " ", "".join(self.label)).strip()
-            if href.startswith(("http://", "https://", "mailto:")):
+            if is_safe_link(href):
                 self.parts.append(add_link(self.links, label, href))
             elif label:
                 self.parts.append(label)
@@ -1013,6 +1147,9 @@ def add_link(links: list[tuple[str, str]], label: str, href: str) -> str:
             break
         href = html.unescape(href)
     href = unwrap_redirect_url(href)
+    # Check again after the unwrap: a redirect can point to any scheme.
+    if not is_safe_link(href):
+        return label
     links.append((label or short_url_label(href), href))
     return f"\x00{len(links) - 1}\x00"
 
@@ -1415,8 +1552,11 @@ def fetch_ics_text(ics_url: str) -> tuple[str, str]:
     cached_ics = private_dir(cache_dir()) / "m365.ics"
 
     url = ics_url.strip()
-    if url.startswith("webcal://"):
+    if url.lower().startswith("webcal://"):
         url = "https://" + url[len("webcal://") :]
+    # Only web URLs: urllib also opens file:// and ftp:// URLs.
+    if url and not url.lower().startswith(("https://", "http://")):
+        return "", "error: the ICS URL must start with https://"
 
     if url:
         try:
@@ -1460,34 +1600,38 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
 
     events: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    seen_keys: set[tuple[str, int]] = set()
+    # (title, start) -> the source that added it first.
+    seen_keys: dict[tuple[str, int], str] = {}
 
-    def add_unique(ev_list: list[dict[str, Any]]) -> None:
+    def add_unique(ev_list: list[dict[str, Any]], origin: str) -> None:
         for ev in ev_list:
             eid = ev.get("id")
             ekey = (ev.get("title", ""), ev.get("startMs", 0))
             if eid and eid in seen_ids:
                 continue
-            if ekey in seen_keys:
+            # The same meeting from two sources (the live API and the ICS
+            # feed have different ids) shows once. Two meetings with the same
+            # title and start in one source are both real, so both stay.
+            if ekey in seen_keys and seen_keys[ekey] != origin:
                 continue
             if eid:
                 seen_ids.add(eid)
-            seen_keys.add(ekey)
+            seen_keys.setdefault(ekey, origin)
             events.append(ev)
 
     # Live M365 events go first so they win de-duplication: unlike the ICS
     # feed, they carry the WebLink that opens the item in Outlook.
     m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
     if m365_events:
-        add_unique(m365_events)
+        add_unique(m365_events, "live")
 
     if ics_text:
-        add_unique(parse_ics_events(ics_text, window_start, window_end))
+        add_unique(parse_ics_events(ics_text, window_start, window_end), "ics")
     if m365_state and sync_state == "unconfigured":
         sync_state = m365_state
 
-    add_unique(load_omaoutlook_calendar(local_tz, window_start, window_end))
-    add_unique(load_local_events(local_tz, window_start, window_end))
+    add_unique(load_omaoutlook_calendar(local_tz, window_start, window_end), "omaoutlook")
+    add_unique(load_local_events(local_tz, window_start, window_end), "local")
     events.sort(key=lambda e: (e["startMs"], e["endMs"]))
 
     outlook = read_omaoutlook_status()

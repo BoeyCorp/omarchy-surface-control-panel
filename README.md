@@ -40,6 +40,13 @@ packaging/install-local.sh            # install or update only the daemon
 
 `install-local.sh` builds [`packaging/PKGBUILD`](packaging/PKGBUILD) from the files in this checkout (it does not download anything from GitHub), installs the package with `pacman` (it asks for your password), restarts `surfaced`, and runs `omarchy-surface apply` (the `surface.lua` hook in `hyprland.lua`). The **Install omarchy-surface** button in the Studio tab runs the same script in a terminal. `install.sh` tells you when the installed daemon is older than the panel.
 
+**Dial scroll mode** needs write access to `/dev/uinput`. That access lets every app in your session make virtual input devices, so the package does not turn it on. If you want scroll mode (and Steam's udev rule does not already give the access), run:
+
+```bash
+sudo cp /usr/share/omarchy-surface/71-surface-dial-uinput.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
+```
+
 More detail: [`docs/surface/README.md`](docs/surface/README.md).
 
 ## Resource use

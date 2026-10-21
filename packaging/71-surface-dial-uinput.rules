@@ -1,0 +1,8 @@
+# Optional: Dial scroll mode. surfaced makes a virtual mouse wheel through
+# /dev/uinput. This gives the logged-in user (every app in the session)
+# access to /dev/uinput, which can also make virtual keyboards. Install it
+# only if you want scroll mode:
+#   sudo cp /usr/share/omarchy-surface/71-surface-dial-uinput.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
+# The file number must stay below 73 so that "uaccess" takes effect.
+SUBSYSTEM=="misc", KERNEL=="uinput", OPTIONS+="static_node=uinput", TAG+="uaccess"

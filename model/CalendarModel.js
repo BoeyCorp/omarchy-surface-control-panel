@@ -145,30 +145,68 @@ function hasConflict(event, dayEvents) {
   return false
 }
 
-// Groups a flat array of events by YYYY-MM-DD local date key.
+// Groups events by YYYY-MM-DD local date key. An event that covers more
+// than one day (a conference, an overnight shift, a multi-day all-day event)
+// goes under each day it covers; the end is exclusive, so an event that ends
+// at midnight does not show on the next day.
 function groupEventsByDate(events) {
   var map = ({})
   if (!Array.isArray(events)) return map
   for (var i = 0; i < events.length; i++) {
     var ev = events[i]
     if (!ev || !ev.dateKey) continue
-    if (!map[ev.dateKey]) map[ev.dateKey] = []
-    map[ev.dateKey].push(ev)
+    var keys = [ev.dateKey]
+    var start = Number(ev.startMs)
+    var end = Number(ev.endMs)
+    if (start > 0 && end > start) {
+      var day = new Date(start)
+      day.setHours(0, 0, 0, 0)
+      var last = new Date(end - 1)
+      // 62 days at most, so one bad event cannot fill the whole map.
+      for (var n = 0; n < 62; n++) {
+        day.setDate(day.getDate() + 1)
+        if (day.getTime() > last.getTime()) break
+        keys.push(dateKeyFromDate(day))
+      }
+    }
+    for (var k = 0; k < keys.length; k++) {
+      if (!map[keys[k]]) map[keys[k]] = []
+      map[keys[k]].push(ev)
+    }
   }
   return map
 }
 
+// True for an http(s) URL: the only links that the panel hands to a browser
+// or to xdg-open. file:, javascript:, and custom handlers are refused.
+function isWebUrl(url) {
+  return /^https?:\/\/[^\s]+$/i.test(String(url || "").trim())
+}
+
+// True for a Microsoft Teams join link on a Teams host (not a look-alike
+// host that only contains "teams.microsoft.com").
+function isTeamsUrl(url) {
+  var m = String(url || "").trim().match(/^https:\/\/([^\/?#:]+)/i)
+  if (!m) return false
+  var host = m[1].toLowerCase()
+  var hosts = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"]
+  for (var i = 0; i < hosts.length; i++)
+    if (host === hosts[i] || host.slice(-(hosts[i].length + 1)) === "." + hosts[i]) return true
+  return false
+}
+
 // Finds the next active or upcoming event within the next 36 hours.
+// Cancelled and free events do not count.
 function pickNextUpEvent(events, nowMs) {
   var now = Number(nowMs) || Date.now()
   if (!Array.isArray(events) || events.length === 0) return null
   var best = null
   for (var i = 0; i < events.length; i++) {
     var ev = events[i]
-    if (!ev) continue
+    if (!ev || ev.isCancelled === true || String(ev.status || "").toUpperCase() === "FREE") continue
     var start = Number(ev.startMs) || 0
     var end = Number(ev.endMs) || (start + 1800000)
-    if (end <= now) continue
+    if (end <= now || start > now + 36 * 3600000) continue
     if (best === null || start < Number(best.startMs)) {
       best = ev
     }

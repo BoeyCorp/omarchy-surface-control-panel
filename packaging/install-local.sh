@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the omarchy-surface package (surfaced, the CLI, the touch helper)
-# from this checkout and install it. It does not download the source, so it
-# works offline and with a private repository.
+# from this checkout and install it. It does not download the source from
+# GitHub, so it works with a private repository. (cargo still downloads the
+# crates from crates.io once, if they are not in ~/.cargo yet.)
 #
 # Usage: packaging/install-local.sh [--no-confirm]
 # Run it as your own user. pacman asks for your password to install.

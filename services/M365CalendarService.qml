@@ -159,6 +159,8 @@ Item {
   // local events) falls back to that event's day in the Outlook calendar.
   function openEvent(ev) {
     var link = String((ev && ev.webLink) || "").trim()
+    // Only an https link: anything else could reach Omaoutlook as an option.
+    if (!/^https:\/\//i.test(link)) link = ""
     if (!link) {
       var parts = String((ev && ev.dateKey) || "").split("-")
       link = parts.length === 3
@@ -184,10 +186,12 @@ Item {
       openTeamsApp()
       return
     }
-    if (target.indexOf("teams.microsoft.com") !== -1 || target.indexOf("teams.live.com") !== -1) {
+    // Event data is untrusted: only https Teams links go to Omateams, and
+    // only http(s) links go to the browser ("--" ends xdg-open's options).
+    if (CalendarModel.isTeamsUrl(target)) {
       Quickshell.execDetached([root.teamsBin, "open", target])
-    } else {
-      Quickshell.execDetached(["xdg-open", target])
+    } else if (CalendarModel.isWebUrl(target)) {
+      Quickshell.execDetached(["xdg-open", "--", target])
     }
   }
 
@@ -215,7 +219,11 @@ Item {
     onExited: function(exitCode) {
       var raw = syncProc.stdoutBuffer.trim()
       syncProc.stdoutBuffer = ""
-      if (exitCode !== 0 || !raw) return
+      // A failed sync keeps the last events, but says so in the header.
+      if (exitCode !== 0 || !raw) {
+        root.syncState = "error"
+        return
+      }
       try {
         var parsed = JSON.parse(raw)
         root.nowMs = Date.now()
@@ -232,6 +240,7 @@ Item {
         }
       } catch (e) {
         console.warn("M365CalendarService: failed to parse JSON:", e)
+        root.syncState = "error"
       }
     }
   }

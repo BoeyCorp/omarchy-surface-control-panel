@@ -25,7 +25,9 @@ function normalizeDeck(rawDeck) {
       label: String(t.label),
       accent: String(t.accent || "accent"),
       action: String(t.action || ""),
-      command: Array.isArray(t.command) ? t.command : []
+      // An argv of non-empty strings only; anything else runs nothing.
+      command: Array.isArray(t.command) && t.command.length > 0
+        && t.command.every(function(a) { return typeof a === "string" && a.length > 0 }) ? t.command.slice() : []
     })
   }
   return {

@@ -77,6 +77,11 @@ async fn run() -> Result<()> {
                 match state::State::load().and_then(|fresh| { *state = fresh; state.sync() }) {
                     Ok(_) => {
                         shared.dial.configure(&state.config.dial);
+                        // Clients (the panel) show the file as it is now.
+                        let _ = shared.events.send(surface_core::protocol::Event {
+                            event: "config".into(),
+                            data: state.config.to_value(),
+                        });
                         eprintln!("surfaced: config reloaded");
                     }
                     Err(e) => eprintln!("surfaced: reload: {e:#}"),

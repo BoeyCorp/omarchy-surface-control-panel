@@ -8,7 +8,9 @@ uses no CPU between changes.
 
 from __future__ import annotations
 
+import ctypes
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -45,18 +47,43 @@ def emit(value: int | None) -> None:
         print(value, flush=True)
 
 
+def die_with_parent() -> None:
+    """Run in the child before exec: the kernel sends it SIGTERM when this
+    script dies, also after a SIGKILL that skips every finally block."""
+    try:
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)  # 1 = PR_SET_PDEATHSIG
+    except OSError:
+        pass
+
+
 def main() -> int:
+    # The shell stops this script with SIGTERM: exit through the finally
+    # blocks, so the watcher child is stopped too and does not stay behind.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     emit(read_percent())
     while True:
+        proc: subprocess.Popen[str] | None = None
         try:
             proc = subprocess.Popen(
-                watch_command(brightness_files()), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+                watch_command(brightness_files()), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                preexec_fn=die_with_parent,
             )
             assert proc.stdout is not None
             for _ in proc.stdout:
                 emit(read_percent())
         except (OSError, ValueError):
             pass
+        finally:
+            if proc is not None:
+                # Reap the child: a child that ended and is not waited for
+                # stays as a zombie process.
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
         time.sleep(1)
 
 
