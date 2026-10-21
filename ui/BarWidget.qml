@@ -2,6 +2,7 @@ import QtQuick 6.11
 import Quickshell
 import qs.Commons
 import qs.Ui
+import "components"
 
 BarWidget {
   id: root
@@ -32,7 +33,13 @@ BarWidget {
     BarIconButton {
       id: iconBtn
       bar: root.bar
-      text: "\udb80\udf79"
+      text: ""
+      iconComponent: Component {
+        SurfaceGlyph {
+          anchors.fill: parent
+          color: iconBtn.active && iconBtn.useActiveColor ? iconBtn.activeColor : iconBtn.foreground
+        }
+      }
       // The Surface accessory status, as the old boeycorp.surface icon showed.
       tooltipText: "Launch Surface Control Panel"
         + (root.panelService && root.panelService.surfaceService ? "\n" + root.panelService.surfaceService.statusText : "")
