@@ -28,6 +28,8 @@ Item {
     title: ""
   })
   property string syncState: "idle"
+  // True while the calendar script runs (a sync or a calendar action).
+  readonly property bool syncing: syncProc.running
   property bool icsConfigured: false
   property double nowMs: Date.now()
   property string selectedDateKey: CalendarModel.dateKeyFromDate(new Date())
@@ -40,48 +42,6 @@ Item {
   readonly property real nextUpProgress: root.nextUpEvent
     ? CalendarModel.eventProgress(root.nextUpEvent.startMs, root.nextUpEvent.endMs, root.nowMs)
     : 0.0
-  readonly property var selectedDayEvents: {
-    var key = root.selectedDateKey || CalendarModel.dateKeyFromDate(new Date())
-    return Array.isArray(root.eventsByDate[key]) ? root.eventsByDate[key] : []
-  }
-
-  readonly property var recentOrUpcomingEvents: {
-    if (!Array.isArray(root.events) || root.events.length === 0) return []
-    var all = root.events.slice()
-    var upcoming = []
-    var past = []
-    var now = root.nowMs || Date.now()
-    for (var i = 0; i < all.length; i++) {
-      var ev = all[i]
-      if (!ev) continue
-      if (Number(ev.endMs) > now) {
-        upcoming.push(ev)
-      } else {
-        past.push(ev)
-      }
-    }
-    upcoming.sort(function(a, b) {
-      return (Number(a.startMs) || 0) - (Number(b.startMs) || 0)
-    })
-    var result = upcoming.slice(0, 8)
-    if (result.length < 8) {
-      past.sort(function(a, b) {
-        return (Number(b.startMs) || 0) - (Number(a.startMs) || 0)
-      })
-      var needed = 8 - result.length
-      for (var j = 0; j < past.length && j < needed; j++) {
-        result.push(past[j])
-      }
-    }
-    return result
-  }
-
-  function jumpToEventDate(ev) {
-    if (ev && ev.dateKey) {
-      root.selectedDateKey = String(ev.dateKey)
-    }
-  }
-
   function refresh() {
     if (syncProc.running) return
     var cmd = ["python3", root.scriptPath]
@@ -92,47 +52,21 @@ Item {
     syncProc.running = true
   }
 
-  function addQuickEvent(title, offsetMinutes, durationMinutes) {
-    if (syncProc.running) return
-    var cmd = [
-      "python3",
-      root.scriptPath,
-      "--add-title", String(title || "Quick Meeting / Reminder"),
-      "--add-offset-min", String(Number(offsetMinutes) || 30),
-      "--add-duration-min", String(Number(durationMinutes) || 30)
-    ]
-    if (root.icsUrl && root.icsUrl.trim().length > 0) {
-      cmd.push("--ics-url", root.icsUrl.trim())
-    }
-    syncProc.command = cmd
-    syncProc.running = true
-  }
+  // A delete that comes while a sync runs waits for it, so a confirmed
+  // delete is never lost.
+  property string pendingDeleteId: ""
 
   function deleteLocalEvent(eventId) {
-    if (!eventId || syncProc.running) return
+    if (!eventId) return
+    if (syncProc.running) {
+      root.pendingDeleteId = String(eventId)
+      return
+    }
     var cmd = ["python3", root.scriptPath, "--delete-local-id", String(eventId)]
     if (root.icsUrl && root.icsUrl.trim().length > 0) {
       cmd.push("--ics-url", root.icsUrl.trim())
     }
     syncProc.command = cmd
-    syncProc.running = true
-  }
-
-  function deleteEvent(eventId) {
-    deleteLocalEvent(eventId)
-  }
-
-  function pasteIcsUrlFromClipboard() {
-    if (syncProc.running) return
-    var cmd = ["python3", root.scriptPath, "--paste-ics-from-clipboard"]
-    syncProc.command = cmd
-    syncProc.running = true
-  }
-
-  function saveIcsUrl(newUrl) {
-    root.icsUrl = String(newUrl || "").trim()
-    if (syncProc.running) return
-    syncProc.command = ["python3", root.scriptPath, "--set-ics-url", root.icsUrl]
     syncProc.running = true
   }
 
@@ -195,12 +129,6 @@ Item {
     }
   }
 
-  function triggerOmarchyReminder(minutes, text) {
-    var m = String(Math.max(1, Number(minutes) || 15))
-    var msg = String(text || "Surface Reminder")
-    Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-reminder", m, msg])
-  }
-
   Process {
     id: syncProc
     property string stdoutBuffer: ""
@@ -217,6 +145,11 @@ Item {
     }
 
     onExited: function(exitCode) {
+      if (root.pendingDeleteId !== "") {
+        var waiting = root.pendingDeleteId
+        root.pendingDeleteId = ""
+        Qt.callLater(function() { root.deleteLocalEvent(waiting) })
+      }
       var raw = syncProc.stdoutBuffer.trim()
       syncProc.stdoutBuffer = ""
       // A failed sync keeps the last events, but says so in the header.

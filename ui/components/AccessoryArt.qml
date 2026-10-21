@@ -16,7 +16,7 @@ Item {
   property bool active: true
 
   readonly property color fg: Color.foreground
-  readonly property color accent: Color.accent || "#7aa2f7"
+  readonly property color accent: Color.accent
   readonly property var shape: drawings[art] || drawings.generic
 
   implicitWidth: Style.space(56)

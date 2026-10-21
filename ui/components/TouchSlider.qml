@@ -1,5 +1,6 @@
 import QtQuick 6.11
 import qs.Commons
+import "../theme"
 
 Rectangle {
   id: root
@@ -23,9 +24,9 @@ Rectangle {
   signal iconTapped()
 
   readonly property color fillColor: {
-    if (accentRole === "amber") return "#e0af68"
-    if (accentRole === "green") return "#9ece6a"
-    return Color.accent || "#7aa2f7"
+    if (accentRole === "amber") return ThemeColors.yellow
+    if (accentRole === "green") return ThemeColors.green
+    return Color.accent
   }
 
   readonly property real ratio: {

@@ -45,3 +45,20 @@ test("isWebUrl and isTeamsUrl refuse other schemes and look-alike hosts", () => 
   assert.equal(M.isTeamsUrl("https://teams.microsoft.com.evil.example/l/"), false)
   assert.equal(M.isTeamsUrl("http://teams.microsoft.com/l/"), false)
 })
+
+test("eventProgress and formatCountdown", () => {
+  assert.equal(M.eventProgress(1000, 2000, 1500), 0.5)
+  assert.equal(M.eventProgress(1000, 2000, 500), 0)
+  assert.equal(M.eventProgress(1000, 2000, 2500), 0)
+  assert.equal(typeof M.formatCountdown(Date.now() + 600000, Date.now() + 1200000, Date.now()), "string")
+})
+
+test("syncLabel and syncErrorText keep the pill short", () => {
+  assert.equal(M.syncLabel("live", false).kind, "live")
+  assert.equal(M.syncLabel("cached (M365)", false).kind, "cached")
+  assert.equal(M.syncLabel("live", true).kind, "syncing")
+  const error = M.syncLabel("error: <urlopen error [Errno -2] Name or service not known>", false)
+  assert.equal(error.label, "● Error • Retry")
+  assert.equal(M.syncErrorText("error: timed out"), "Sync failed: timed out")
+  assert.equal(M.syncErrorText("live"), "")
+})

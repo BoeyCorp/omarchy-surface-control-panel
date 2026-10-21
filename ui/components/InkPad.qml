@@ -2,6 +2,7 @@ import QtQuick 6.11
 import QtQuick.Layouts
 import Quickshell
 import qs.Commons
+import "../theme"
 import "../../model/SurfaceModel.js" as SurfaceModel
 
 // Pen scratchpad with pressure. The pen tip draws with a width from its
@@ -11,7 +12,7 @@ import "../../model/SurfaceModel.js" as SurfaceModel
 ColumnLayout {
   id: root
 
-  property color inkColor: Color.accent || "#7aa2f7"
+  property color inkColor: Color.accent
   property int strokeWidth: 6
   property real firmness: 1.0
   property real lastPressure: 0
@@ -42,7 +43,7 @@ ColumnLayout {
     Row {
       spacing: Style.space(6)
       Repeater {
-        model: [Color.accent || "#7aa2f7", "#9ece6a", "#e0af68", Color.urgent || "#f7768e", Color.foreground]
+        model: [Color.accent, ThemeColors.green, ThemeColors.yellow, Color.urgent, Color.foreground]
         delegate: Rectangle {
           width: Style.space(30)
           height: width

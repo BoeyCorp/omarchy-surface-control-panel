@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
+import "../theme"
 import "../../model/CalendarModel.js" as CalendarModel
 
 // Full details of one calendar event, shown over the whole panel.
@@ -52,12 +53,12 @@ Item {
   readonly property var chips: {
     var list = []
     if (!ev) return list
-    if (ev.isCancelled === true) list.push({ text: "CANCELLED", color: Color.urgent || "#f7768e" })
+    if (ev.isCancelled === true) list.push({ text: "CANCELLED", color: Color.urgent })
     var status = String(ev.status || "")
-    if (status && status !== "BUSY") list.push({ text: status, color: status === "TENTATIVE" ? "#bb9af7" : "#e0af68" })
-    if (String(ev.importance || "").toLowerCase() === "high") list.push({ text: "HIGH IMPORTANCE", color: Color.urgent || "#f7768e" })
-    if (ev.isRecurring === true) list.push({ text: "RECURRING", color: Color.accent || "#7aa2f7" })
-    if (teamsUrl !== "") list.push({ text: "TEAMS", color: "#9ece6a" })
+    if (status && status !== "BUSY") list.push({ text: status, color: status === "TENTATIVE" ? ThemeColors.magenta : ThemeColors.yellow })
+    if (String(ev.importance || "").toLowerCase() === "high") list.push({ text: "HIGH IMPORTANCE", color: Color.urgent })
+    if (ev.isRecurring === true) list.push({ text: "RECURRING", color: Color.accent })
+    if (teamsUrl !== "") list.push({ text: "TEAMS", color: ThemeColors.green })
     var resp = String(ev.response || "")
     // Organizer is already shown in its own row.
     if (resp && resp !== "None" && resp !== "NotResponded" && resp !== "Organizer") list.push({ text: resp.toUpperCase(), color: Color.foreground })
@@ -89,6 +90,14 @@ Item {
 
   visible: shown || fade.running
   opacity: shown ? 1 : 0
+
+  // Escape closes the popup: take the keyboard focus while it shows.
+  focus: shown
+  onShownChanged: if (shown) forceActiveFocus()
+  Keys.onEscapePressed: function(event) {
+    root.close()
+    event.accepted = true
+  }
   Behavior on opacity { NumberAnimation { id: fade; duration: 120 } }
 
   // Scrim: blocks the panel behind and closes on tap.
@@ -252,9 +261,9 @@ Item {
                 }
                 Text {
                   text: root.responseLabel(modelData.response)
-                  color: modelData.response === "Accepted" ? "#9ece6a"
-                    : (modelData.response === "Declined" ? (Color.urgent || "#f7768e")
-                      : (modelData.response === "TentativelyAccepted" ? "#bb9af7" : root.secondaryText))
+                  color: modelData.response === "Accepted" ? ThemeColors.green
+                    : (modelData.response === "Declined" ? (Color.urgent)
+                      : (modelData.response === "TentativelyAccepted" ? ThemeColors.magenta : root.secondaryText))
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
                   font.bold: true

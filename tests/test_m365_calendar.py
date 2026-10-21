@@ -436,47 +436,6 @@ END:VCALENDAR
                     res = paste_ics_from_clipboard()
                     self.assertFalse(res)
 
-    def test_calendar_model_js(self) -> None:
-        """Run Node test to verify model/CalendarModel.js eventProgress and hasConflict."""
-        test_script = """
-const fs = require('fs');
-const code = fs.readFileSync('model/CalendarModel.js', 'utf8').replace(/^\\s*\\.pragma\\s+library/m, '// .pragma library');
-const m = eval(`(function() { const module = { exports: {} }; ${code}\\nreturn module.exports; })()`);
-const assert = require('assert');
-
-// eventProgress tests
-assert.strictEqual(m.eventProgress(1000, 2000, 1500), 0.5);
-assert.strictEqual(m.eventProgress(1000, 2000, 1000), 0.0);
-assert.strictEqual(m.eventProgress(1000, 2000, 2500), 0);
-assert.strictEqual(m.eventProgress(1000, 2000, 500), 0);
-assert.strictEqual(m.eventProgress(2000, 1000, 1500), 0);
-
-// hasConflict tests
-const ev1 = { id: "1", startMs: 1000, endMs: 2000, status: "BUSY" };
-const ev2 = { id: "2", startMs: 1500, endMs: 2500, status: "BUSY" };
-const evNonOverlap = { id: "3", startMs: 2000, endMs: 3000, status: "BUSY" };
-const evFree = { id: "4", startMs: 1500, endMs: 2500, status: "FREE" };
-const evAllDay = { id: "5", startMs: 0, endMs: 86400000, status: "BUSY", isAllDay: true };
-const evSelf = { id: "1", startMs: 1000, endMs: 2000, status: "BUSY" };
-
-assert.strictEqual(m.hasConflict(ev1, [ev2]), true);
-assert.strictEqual(m.hasConflict(ev1, [evNonOverlap]), false);
-assert.strictEqual(m.hasConflict(ev1, [evFree]), false);
-assert.strictEqual(m.hasConflict(ev1, [evAllDay]), false);
-assert.strictEqual(m.hasConflict(evAllDay, [ev1]), false);
-assert.strictEqual(m.hasConflict(ev1, [evSelf]), false);
-
-console.log("CalendarModel.js tests passed!");
-"""
-        proc = subprocess.run(
-            ["node", "-e", test_script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, f"Node tests failed: {proc.stderr}")
-        self.assertIn("CalendarModel.js tests passed!", proc.stdout)
-
     def test_snappy_decompress_literal(self) -> None:
         """Test snappy_decompress with literal blocks of various sizes."""
         # Short literal: length 5 -> ulen 5, tag (4 << 2) | 0 = 0x10

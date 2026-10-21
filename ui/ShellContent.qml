@@ -19,7 +19,7 @@ Rectangle {
   // The owner sets activeTab; this item only asks for a change.
   signal tabRequested(string tabId)
 
-  color: Color.background || "#1a1b26"
+  color: Color.background
   focus: true
 
   Keys.onPressed: function(event) {

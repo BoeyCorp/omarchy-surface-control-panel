@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
+import "../theme"
 import "../components"
 import "../../model/SurfaceModel.js" as Model
 
@@ -20,7 +21,7 @@ Item {
 
   readonly property color fg: Color.foreground
   readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.72)
-  readonly property color urgent: Color.urgent || "#f7768e"
+  readonly property color urgent: Color.urgent
 
   function setPage(p) { if (svc) svc.studioPage = p }
 
@@ -757,7 +758,7 @@ Item {
                     width: parent.width * Math.max(0, Math.min(1, modelData.battery / 100))
                     height: parent.height
                     radius: height / 2
-                    color: accessory.low ? root.urgent : "#9ece6a"
+                    color: accessory.low ? root.urgent : ThemeColors.green
                   }
                 }
                 Text {

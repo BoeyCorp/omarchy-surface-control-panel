@@ -205,7 +205,7 @@ Item {
     implicitWidth: 1280
     implicitHeight: 820
     minimumSize: Qt.size(900, 600)
-    color: Color.background || "#1a1b26"
+    color: Color.background
 
     onVisibleChanged: {
       if (!visible) {

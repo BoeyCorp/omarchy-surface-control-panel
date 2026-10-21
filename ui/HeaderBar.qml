@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import qs.Commons
+import "theme"
 import "../model/CalendarModel.js" as CalendarModel
 
 Rectangle {
@@ -141,7 +142,7 @@ Rectangle {
                 : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.07))
           border.width: isCurrent ? 2 : 1
           border.color: isCurrent
-            ? (modelData.surface ? "#9ece6a" : Color.accent)
+            ? (modelData.surface ? ThemeColors.green : Color.accent)
             : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.16)
 
           Text {

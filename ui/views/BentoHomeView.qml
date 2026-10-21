@@ -2,6 +2,7 @@ import QtQuick 6.11
 import QtQuick.Layouts
 import QtQuick.Effects
 import qs.Commons
+import "../theme"
 import "../components"
 
 Item {
@@ -104,14 +105,7 @@ Item {
                 if (root.calendarService) root.calendarService.joinTeamsMeeting(url)
               }
               onDeleteClicked: function(eventId) {
-                if (!root.calendarService) return
-                if (typeof root.calendarService.deleteEvent === "function") {
-                  root.calendarService.deleteEvent(eventId)
-                } else if (typeof root.calendarService.deleteLocalEvent === "function") {
-                  root.calendarService.deleteLocalEvent(eventId)
-                } else if (typeof root.calendarService.removeLocalEvent === "function") {
-                  root.calendarService.removeLocalEvent(eventId)
-                }
+                if (root.calendarService) root.calendarService.deleteLocalEvent(eventId)
               }
             }
           }
@@ -572,7 +566,7 @@ Item {
             radius: Style.space(4)
             color: Qt.rgba(0.06, 0.72, 0.51, 0.16)
             border.width: 1
-            border.color: "#10B981"
+            border.color: ThemeColors.green
 
             Row {
               id: activeBadgeRow
@@ -583,13 +577,13 @@ Item {
                 width: 6
                 height: 6
                 radius: 3
-                color: "#10B981"
+                color: ThemeColors.green
                 anchors.verticalCenter: parent.verticalCenter
               }
 
               Text {
                 text: (root.agentService ? root.agentService.activeAgentCount : 0) + " Active"
-                color: "#10B981"
+                color: ThemeColors.green
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
                 font.bold: true

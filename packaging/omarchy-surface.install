@@ -1,16 +1,29 @@
+# The touch settings that surface-iptsd-helper writes. The helper owns this
+# file; the package removes it, so iptsd goes back to its defaults.
+_iptsd_conf=/etc/iptsd.d/90-omarchy-surface.conf
+
+# Load the new udev rule now and apply it to the connected Dial and Pen, so
+# they do not have to reconnect first.
+_reload_udev() {
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --subsystem-match=input --subsystem-match=hidraw 2>/dev/null || true
+}
+
 post_install() {
+  _reload_udev
   cat <<'MSG'
 ==> omarchy-surface: do these steps as your own user (not root):
     1. systemctl --user enable --now surfaced
     2. omarchy-surface apply
     3. If the panel is not installed yet: run install.sh in the panel repo.
     (packaging/install-local.sh in the panel repo does all these steps.)
-==> If the Surface Dial is connected now, turn it off and on again.
-    Then the new udev rule gives you access to it.
+==> Dial scroll mode is off by default. To turn it on, see
+    /usr/share/omarchy-surface/71-surface-dial-uinput.rules
 MSG
 }
 
 post_upgrade() {
+  _reload_udev
   echo "==> omarchy-surface: restart the daemon: systemctl --user restart surfaced"
 }
 
@@ -21,4 +34,13 @@ pre_remove() {
     surface.lua stays in ~/.config/hypr. Hyprland ignores the line that loads it
     if the file is missing.
 MSG
+}
+
+post_remove() {
+  if [ -e "$_iptsd_conf" ]; then
+    rm -f "$_iptsd_conf"
+    systemctl try-restart 'iptsd@*.service' 2>/dev/null || true
+    echo "==> omarchy-surface: removed $_iptsd_conf; iptsd uses its default touch settings again"
+  fi
+  udevadm control --reload 2>/dev/null || true
 }

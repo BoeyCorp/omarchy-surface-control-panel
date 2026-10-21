@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
+import "../theme"
 import "../../model/CalendarModel.js" as CalendarModel
 
 // Microsoft 365 Calendar tab.
@@ -28,7 +29,7 @@ Item {
   readonly property color cardColor: Qt.rgba(fg.r, fg.g, fg.b, 0.04)
   readonly property color cardBorder: Qt.rgba(fg.r, fg.g, fg.b, 0.12)
   readonly property color gridLine: Qt.rgba(fg.r, fg.g, fg.b, 0.10)
-  readonly property color nowColor: Color.urgent || "#f7768e"
+  readonly property color nowColor: Color.urgent
   readonly property real cardRadius: Math.max(Style.space(10), Style.cornerRadius)
 
   readonly property real hourHeight: Style.space(56)
@@ -88,10 +89,10 @@ Item {
     if (!ev) return Color.accent
     if (ev.isCancelled === true) return root.nowColor
     var status = String(ev.status || "")
-    if (status === "REMINDER" || ev.source === "local") return "#e0af68"
-    if (status === "TENTATIVE") return "#bb9af7"
-    if (ev.teamsUrl) return "#9ece6a"
-    return Color.accent || "#7aa2f7"
+    if (status === "REMINDER" || ev.source === "local") return ThemeColors.yellow
+    if (status === "TENTATIVE") return ThemeColors.magenta
+    if (ev.teamsUrl) return ThemeColors.green
+    return Color.accent
   }
 
   // ---------- week model ----------
@@ -458,7 +459,7 @@ Item {
                         width: Style.space(4)
                         height: width
                         radius: width / 2
-                        color: (cell && cell.hasTeams) ? "#9ece6a" : Color.accent
+                        color: (cell && cell.hasTeams) ? ThemeColors.green : Color.accent
                       }
 
                       MouseArea {
@@ -613,10 +614,13 @@ Item {
           }
 
           PillButton {
-            readonly property string stateVal: root.calendarService ? String(root.calendarService.syncState || "idle") : "idle"
-            label: stateVal.indexOf("live") !== -1 ? "● Live • Sync"
-              : (stateVal.indexOf("cached") !== -1 ? "● Cached • Sync" : "● " + stateVal + " • Sync")
-            tint: stateVal.indexOf("live") !== -1 ? "#9ece6a" : (stateVal.indexOf("cached") !== -1 ? "#e0af68" : root.secondaryText)
+            readonly property var sync: CalendarModel.syncLabel(root.calendarService ? root.calendarService.syncState : "",
+                                                                 !!(root.calendarService && root.calendarService.syncing))
+            label: sync.label
+            tint: sync.kind === "live" ? ThemeColors.green
+              : sync.kind === "cached" ? ThemeColors.yellow
+              : sync.kind === "error" ? Color.urgent
+              : sync.kind === "syncing" ? Color.accent : root.secondaryText
             onTapped: if (root.calendarService) root.calendarService.refresh()
           }
           PillButton {
@@ -630,6 +634,18 @@ Item {
           }
           CircleButton { glyph: "‹"; onTapped: root.selectDate(root.shiftKey(root.selectedKey, -7)) }
           CircleButton { glyph: "›"; onTapped: root.selectDate(root.shiftKey(root.selectedKey, 7)) }
+        }
+
+        // The detail of a failed sync, in one line under the header.
+        Text {
+          readonly property string detail: CalendarModel.syncErrorText(root.calendarService ? root.calendarService.syncState : "")
+          visible: detail !== ""
+          Layout.fillWidth: true
+          text: detail
+          color: Color.urgent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
         }
 
         // Day pills
@@ -678,15 +694,27 @@ Item {
           }
         }
 
-        // All-day strip (only when the week has all-day events)
+        // All-day strip (only when the week has all-day events): one row for
+        // each event, up to 3 rows. A day with more shows 2 events and a
+        // "+N more" row; tap it to list that day's events in the sidebar.
         Item {
+          id: allDayStrip
+          readonly property int maxRows: 3
+          readonly property real rowHeight: Style.space(24)
+          readonly property int rows: {
+            var most = 0
+            for (var d = 0; d < root.weekDays.length; d++)
+              most = Math.max(most, root.allDayFor(root.weekDays[d]).length)
+            return Math.min(most, maxRows)
+          }
           Layout.fillWidth: true
-          Layout.preferredHeight: Style.space(26)
+          Layout.preferredHeight: rows * rowHeight + Math.max(0, rows - 1) * Style.space(2)
           visible: root.weekAllDay.length > 0
 
           Text {
             width: root.gutterWidth - Style.space(12)
-            anchors.verticalCenter: parent.verticalCenter
+            height: allDayStrip.rowHeight
+            verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignRight
             text: "All day"
             color: root.secondaryText
@@ -701,35 +729,64 @@ Item {
 
             Repeater {
               model: root.weekDays
-              delegate: Item {
+              delegate: Column {
+                id: allDayDay
+                required property var modelData
                 readonly property var items: root.allDayFor(modelData)
+                readonly property bool overflow: items.length > allDayStrip.maxRows
+                readonly property var shown: overflow ? items.slice(0, allDayStrip.maxRows - 1) : items
                 width: mainColumn.colW
-                height: parent.height
+                spacing: Style.space(2)
+
+                Repeater {
+                  model: allDayDay.shown
+                  delegate: Rectangle {
+                    required property var modelData
+                    width: allDayDay.width
+                    height: allDayStrip.rowHeight
+                    radius: Style.space(6)
+                    color: root.eventColor(modelData)
+
+                    Text {
+                      anchors.fill: parent
+                      anchors.leftMargin: Style.space(8)
+                      anchors.rightMargin: Style.space(8)
+                      verticalAlignment: Text.AlignVCenter
+                      text: String(parent.modelData.title || "")
+                      color: Color.background
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                      elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      onClicked: if (root.calendarService) root.calendarService.showEventDetails(parent.modelData)
+                    }
+                  }
+                }
 
                 Rectangle {
-                  anchors.fill: parent
-                  visible: parent.items.length > 0
+                  visible: allDayDay.overflow
+                  width: allDayDay.width
+                  height: allDayStrip.rowHeight
                   radius: Style.space(6)
-                  color: root.eventColor(parent.items[0])
+                  color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, moreArea.pressed ? 0.2 : 0.1)
 
                   Text {
-                    anchors.fill: parent
-                    anchors.leftMargin: Style.space(8)
-                    anchors.rightMargin: Style.space(8)
-                    verticalAlignment: Text.AlignVCenter
-                    text: parent.parent.items.length > 0
-                      ? String(parent.parent.items[0].title || "") + (parent.parent.items.length > 1 ? "  +" + (parent.parent.items.length - 1) : "")
-                      : ""
-                    color: Color.background
+                    anchors.centerIn: parent
+                    text: "+" + (allDayDay.items.length - allDayDay.shown.length) + " more"
+                    color: root.fg
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                     font.bold: true
-                    elide: Text.ElideRight
                   }
 
                   MouseArea {
+                    id: moreArea
                     anchors.fill: parent
-                    onClicked: if (root.calendarService) root.calendarService.showEventDetails(parent.parent.items[0])
+                    onClicked: root.selectDate(allDayDay.modelData.key)
                   }
                 }
               }

@@ -87,8 +87,22 @@ Item {
       Item { Layout.fillWidth: true }
     }
 
+    // Empty category (or an empty deck.json).
+    Text {
+      visible: root.visibleTiles.length === 0
+      Layout.fillWidth: true
+      Layout.fillHeight: true
+      horizontalAlignment: Text.AlignHCenter
+      verticalAlignment: Text.AlignVCenter
+      text: "No shortcuts in this category.\nAdd tiles in ~/.config/omarchy/surface-panel/deck.json."
+      color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.6)
+      font.family: Style.font.family
+      font.pixelSize: Style.font.body
+    }
+
     // 4-Column Touch Macro Grid
     GridLayout {
+      visible: root.visibleTiles.length > 0
       Layout.fillWidth: true
       Layout.fillHeight: true
       columns: 4

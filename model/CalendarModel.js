@@ -24,34 +24,6 @@ function isoWeek(year, monthOneIndexed, day) {
   return Math.ceil((((d - yearStart) / 86400000) + 1) / 7)
 }
 
-// Returns 7 days (Mon..Sun) around `refDate` for the compact 7-day strip.
-function currentWeekStrip(refDate, selectedDateKey, eventsByDate) {
-  var base = refDate ? new Date(refDate.getTime()) : new Date()
-  var todayKey = dateKeyFromDate(new Date())
-  var selKey = selectedDateKey || todayKey
-  var dow = (base.getDay() + 6) % 7 // 0 = Mon .. 6 = Sun
-  var monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow)
-  var dayLabels = ["M", "T", "W", "T", "F", "S", "S"]
-  var out = []
-  var map = eventsByDate || ({})
-
-  for (var i = 0; i < 7; i++) {
-    var cur = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i)
-    var key = dateKeyFromDate(cur)
-    var count = Array.isArray(map[key]) ? map[key].length : 0
-    out.push({
-      key: key,
-      shortDay: dayLabels[i],
-      dayNumber: cur.getDate(),
-      label: dayLabels[i] + " " + cur.getDate(),
-      isToday: key === todayKey,
-      isSelected: key === selKey,
-      eventCount: count
-    })
-  }
-  return out
-}
-
 // Returns 42 cells (6 weeks, Monday-first) for a full month calendar grid.
 function buildMonthGrid(year, monthZeroIndexed, selectedDateKey, eventsByDate) {
   var todayKey = dateKeyFromDate(new Date())
@@ -112,39 +84,6 @@ function eventProgress(startMs, endMs, nowMs) {
   return Math.max(0.0, Math.min(1.0, ratio))
 }
 
-// Checks if two non-free timed events overlap.
-function hasConflict(event, dayEvents) {
-  if (!event || event.isAllDay === true) return false
-  var statusA = String(event.status || "").toUpperCase()
-  if (statusA === "FREE") return false
-
-  var startA = Number(event.startMs) || 0
-  var endA = Number(event.endMs) || 0
-  if (startA >= endA) return false
-
-  if (!Array.isArray(dayEvents)) return false
-
-  for (var i = 0; i < dayEvents.length; i++) {
-    var other = dayEvents[i]
-    if (!other || other === event) continue
-    if (event.id && other.id && String(event.id) === String(other.id)) continue
-    if (other.isAllDay === true) continue
-
-    var statusB = String(other.status || "").toUpperCase()
-    if (statusB === "FREE") continue
-
-    var startB = Number(other.startMs) || 0
-    var endB = Number(other.endMs) || 0
-    if (startB >= endB) continue
-
-    // Overlap: event starts before other ends AND ends after other starts
-    if (startA < endB && endA > startB) {
-      return true
-    }
-  }
-  return false
-}
-
 // Groups events by YYYY-MM-DD local date key. An event that covers more
 // than one day (a conference, an overnight shift, a multi-day all-day event)
 // goes under each day it covers; the end is exclusive, so an event that ends
@@ -175,6 +114,27 @@ function groupEventsByDate(events) {
     }
   }
   return map
+}
+
+// The short label of the sync pill: {label, kind}. `state` is the
+// syncState of the calendar script ("live", "cached (M365)", "error: ...");
+// kind is live | cached | syncing | error | idle. The long error text goes
+// in its own line (syncErrorText), so the pill keeps its size.
+function syncLabel(state, syncing) {
+  var s = String(state || "").toLowerCase()
+  if (syncing) return { label: "● Syncing…", kind: "syncing" }
+  if (s.indexOf("live") !== -1) return { label: "● Live • Sync", kind: "live" }
+  if (s.indexOf("cached") !== -1) return { label: "● Cached • Sync", kind: "cached" }
+  if (s.indexOf("error") === 0) return { label: "● Error • Retry", kind: "error" }
+  return { label: "● Sync", kind: "idle" }
+}
+
+// The error detail for a failed sync, or "" if the sync did not fail.
+function syncErrorText(state) {
+  var s = String(state || "")
+  if (s.toLowerCase().indexOf("error") !== 0) return ""
+  var detail = s.replace(/^error:?\s*/i, "")
+  return detail ? "Sync failed: " + detail : "Sync failed. The last events stay on screen."
 }
 
 // True for an http(s) URL: the only links that the panel hands to a browser
@@ -212,20 +172,4 @@ function pickNextUpEvent(events, nowMs) {
     }
   }
   return best
-}
-
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    pad2: pad2,
-    dateKey: dateKey,
-    dateKeyFromDate: dateKeyFromDate,
-    isoWeek: isoWeek,
-    currentWeekStrip: currentWeekStrip,
-    buildMonthGrid: buildMonthGrid,
-    formatCountdown: formatCountdown,
-    eventProgress: eventProgress,
-    hasConflict: hasConflict,
-    groupEventsByDate: groupEventsByDate,
-    pickNextUpEvent: pickNextUpEvent
-  }
 }

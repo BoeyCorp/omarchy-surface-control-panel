@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import qs.Commons
+import "../theme"
 
 Rectangle {
   id: root
@@ -35,12 +36,12 @@ Rectangle {
   }
 
   readonly property color stripeColor: {
-    if (statusText === "REMINDER" || isLocal) return "#e0af68"
-    if (statusText === "TENTATIVE") return "#bb9af7"
-    if (teamsUrl !== "") return "#9ece6a"
-    return Color.accent || "#7aa2f7"
+    if (statusText === "REMINDER" || isLocal) return ThemeColors.yellow
+    if (statusText === "TENTATIVE") return ThemeColors.magenta
+    if (teamsUrl !== "") return ThemeColors.green
+    return Color.accent
   }
-  readonly property color urgentColor: Color.urgent || "#f7768e"
+  readonly property color urgentColor: Color.urgent
 
   implicitHeight: Math.max(Style.space(64), contentRow.implicitHeight + Style.space(20))
   implicitWidth: Style.space(280)
@@ -210,29 +211,52 @@ Rectangle {
       }
     }
 
+    // Delete in two taps: the first tap asks ("Delete?"), the second tap
+    // within 3 s deletes. A stray tap on a touchscreen deletes nothing.
     Rectangle {
+      id: deleteButton
       visible: root.isLocal
+      property bool armed: false
       Layout.alignment: Qt.AlignVCenter
-      width: Style.space(28)
+      implicitWidth: armed ? deleteText.implicitWidth + Style.space(20) : Style.space(28)
       height: Style.space(28)
       radius: Style.space(6)
-      color: Qt.rgba(root.urgentColor.r, root.urgentColor.g, root.urgentColor.b, deleteMouseArea.pressed ? 0.35 : 0.16)
-      border.width: 1
-      border.color: Qt.rgba(root.urgentColor.r, root.urgentColor.g, root.urgentColor.b, 0.4)
+      color: Qt.rgba(root.urgentColor.r, root.urgentColor.g, root.urgentColor.b,
+                     deleteMouseArea.pressed ? 0.35 : (armed ? 0.28 : 0.16))
+      border.width: armed ? 2 : 1
+      border.color: Qt.rgba(root.urgentColor.r, root.urgentColor.g, root.urgentColor.b, armed ? 0.9 : 0.4)
 
       Text {
+        id: deleteText
         anchors.centerIn: parent
-        text: "✕"
+        text: deleteButton.armed ? "Delete?" : "✕"
         color: root.urgentColor
         font.family: Style.font.family
-        font.pixelSize: Style.font.body
+        font.pixelSize: deleteButton.armed ? Style.font.caption : Style.font.body
         font.bold: true
+      }
+
+      Timer {
+        id: disarm
+        interval: 3000
+        onTriggered: deleteButton.armed = false
       }
 
       MouseArea {
         id: deleteMouseArea
+        // A larger hit area than the drawn button, for a finger.
         anchors.fill: parent
-        onClicked: root.deleteClicked(String((root.eventData && root.eventData.id) || ""))
+        anchors.margins: -Style.space(8)
+        onClicked: {
+          if (!deleteButton.armed) {
+            deleteButton.armed = true
+            disarm.restart()
+            return
+          }
+          deleteButton.armed = false
+          disarm.stop()
+          root.deleteClicked(String((root.eventData && root.eventData.id) || ""))
+        }
       }
     }
   }

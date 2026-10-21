@@ -1,5 +1,6 @@
 import QtQuick 6.11
 import qs.Commons
+import "../theme"
 
 Rectangle {
   id: root
@@ -14,12 +15,12 @@ Rectangle {
   signal longPressed()
 
   readonly property color roleColor: {
-    if (accentRole === "green") return "#9ece6a"
-    if (accentRole === "amber") return "#e0af68"
-    if (accentRole === "urgent") return Color.urgent || "#f7768e"
-    if (accentRole === "purple") return "#bb9af7"
-    if (accentRole === "teal") return "#2ac3de"
-    return Color.accent || "#7aa2f7"
+    if (accentRole === "green") return ThemeColors.green
+    if (accentRole === "amber") return ThemeColors.yellow
+    if (accentRole === "urgent") return Color.urgent
+    if (accentRole === "purple") return ThemeColors.magenta
+    if (accentRole === "teal") return ThemeColors.cyan
+    return Color.accent
   }
 
   implicitHeight: Style.space(76)

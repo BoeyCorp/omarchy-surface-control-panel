@@ -57,7 +57,16 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] not in ("list", "set") or (argv[0] == "set" and len(argv) < 3):
         print(__doc__, file=sys.stderr)
         return 2
-    monitor = find_monitor(json.loads(hyprctl("monitors", "-j") or "[]"), argv[1])
+    try:
+        monitors = json.loads(hyprctl("monitors", "-j") or "[]")
+        hz = float(argv[2]) if argv[0] == "set" else 0.0
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}))
+        return 1
+    if argv[0] == "set" and not 1 <= hz <= 1000:
+        print(json.dumps({"error": f"{argv[2]} Hz is not a refresh rate"}))
+        return 1
+    monitor = find_monitor(monitors if isinstance(monitors, list) else [], argv[1])
     if monitor is None:
         print(json.dumps({"error": f"monitor {argv[1]} not found"}))
         return 1

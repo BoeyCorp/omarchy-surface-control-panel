@@ -99,36 +99,23 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
         if n == 0 {
             break;
         }
-        if buf.len() > MAX_LINE {
-            send(&out_tx, &Response::err(0, "request too long")).await;
-            break;
-        }
-        let request: Request = match serde_json::from_str(buf.trim()) {
+        let request = match check_request(&buf, greeted) {
             Ok(r) => r,
-            Err(e) => {
-                send(&out_tx, &Response::err(0, format!("bad request: {e}"))).await;
+            Err(Rejected::Close(response)) => {
+                send(&out_tx, &response).await;
+                break;
+            }
+            Err(Rejected::Answer(response)) => {
+                send(&out_tx, &response).await;
                 continue;
             }
         };
         let id = request.id;
-        if !greeted && request.method != "hello" {
-            send(&out_tx, &Response::err(id, "send `hello` first")).await;
-            continue;
-        }
         let response = match request.method.as_str() {
             "hello" => {
-                let api = request.params.get("api").and_then(Value::as_u64);
-                if api == Some(API_VERSION as u64) {
-                    greeted = true;
-                    Response::ok(id, json!({ "api": API_VERSION, "version": VERSION }))
-                } else {
-                    Response::err(
-                        id,
-                        format!(
-                            "API mismatch: surfaced {VERSION} speaks API {API_VERSION}, client sent {api:?}; update the plugin or the daemon"
-                        ),
-                    )
-                }
+                let (response, ok) = hello(id, &request.params);
+                greeted |= ok;
+                response
             }
             "subscribe" => {
                 if subscription.is_none() {
@@ -155,6 +142,51 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
     drop(out_tx);
     let _ = writer.await;
     Ok(())
+}
+
+/// Why `check_request` refused a line: answer and go on, or answer and close.
+#[derive(Debug)]
+enum Rejected {
+    Answer(Response),
+    Close(Response),
+}
+
+/// The checks before a request runs: the size limit, valid JSON, and
+/// `hello` first.
+fn check_request(line: &str, greeted: bool) -> std::result::Result<Request, Rejected> {
+    if line.len() > MAX_LINE {
+        return Err(Rejected::Close(Response::err(0, "request too long")));
+    }
+    let request: Request = serde_json::from_str(line.trim())
+        .map_err(|e| Rejected::Answer(Response::err(0, format!("bad request: {e}"))))?;
+    if !greeted && request.method != "hello" {
+        return Err(Rejected::Answer(Response::err(
+            request.id,
+            "send `hello` first",
+        )));
+    }
+    Ok(request)
+}
+
+/// The answer to `hello`, and true if the client speaks this API version.
+fn hello(id: u64, params: &Value) -> (Response, bool) {
+    let api = params.get("api").and_then(Value::as_u64);
+    if api == Some(API_VERSION as u64) {
+        (
+            Response::ok(id, json!({ "api": API_VERSION, "version": VERSION })),
+            true,
+        )
+    } else {
+        (
+            Response::err(
+                id,
+                format!(
+                    "API mismatch: surfaced {VERSION} speaks API {API_VERSION}, client sent {api:?}; update the plugin or the daemon"
+                ),
+            ),
+            false,
+        )
+    }
 }
 
 async fn handle(shared: &Shared, method: &str, params: Value) -> Result<Value> {
@@ -299,4 +331,73 @@ fn touch_status() -> Value {
         "helper": touch::HELPER_PATH,
         "helper_installed": touch::helper_installed(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(response: &Response) -> String {
+        serde_json::to_string(response).unwrap()
+    }
+
+    #[test]
+    fn hello_must_come_first() {
+        let line = r#"{"id":3,"method":"status","params":{}}"#;
+        match check_request(line, false) {
+            Err(Rejected::Answer(r)) => assert!(text(&r).contains("send `hello` first")),
+            other => panic!("expected an answer, got {other:?}"),
+        }
+        assert_eq!(check_request(line, true).unwrap().method, "status");
+        assert_eq!(
+            check_request(r#"{"id":1,"method":"hello","params":{"api":1}}"#, false)
+                .unwrap()
+                .id,
+            1
+        );
+    }
+
+    #[test]
+    fn bad_and_long_lines_are_refused() {
+        assert!(matches!(
+            check_request("not json\n", true),
+            Err(Rejected::Answer(_))
+        ));
+        let long = format!(
+            r#"{{"id":1,"method":"set","params":{{"value":"{}"}}}}"#,
+            "x".repeat(MAX_LINE)
+        );
+        match check_request(&long, true) {
+            Err(Rejected::Close(r)) => assert!(text(&r).contains("too long")),
+            other => panic!("expected close, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hello_checks_the_api_version() {
+        let (ok, accepted) = hello(1, &json!({ "api": API_VERSION }));
+        assert!(accepted);
+        assert!(text(&ok).contains(VERSION));
+        let (err, accepted) = hello(2, &json!({ "api": 999 }));
+        assert!(!accepted);
+        assert!(text(&err).contains("API mismatch"));
+        assert!(!hello(3, &json!({})).1);
+    }
+
+    #[tokio::test]
+    async fn bind_makes_a_private_socket_and_replaces_a_stale_one() {
+        let dir = std::env::temp_dir().join(format!("surfaced-bind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.sock");
+        // A stale socket file (no listener) is removed.
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let listener = bind(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // A live socket is not taken over.
+        assert!(bind(&path).is_err());
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
