@@ -604,6 +604,23 @@ function pressureWidth(baseWidth, pressure, firmness) {
   return Number(baseWidth) * (0.25 + 0.75 * curved)
 }
 
+// How far the pen leans from upright, in degrees (0 = upright), from the
+// tilt on the two axes.
+function tiltAngle(tiltX, tiltY) {
+  var x = Number(tiltX) || 0
+  var y = Number(tiltY) || 0
+  return Math.min(90, Math.sqrt(x * x + y * y))
+}
+
+// The line width with tilt, as a pencil that shades on its side: upright
+// keeps `width`; at 60 degrees or more the line is `1 + shade` times as
+// wide. `shade` 0 turns tilt off.
+function tiltWidth(width, tiltDeg, shade) {
+  var t = Math.max(0, Math.min(1, (Number(tiltDeg) || 0) / 60))
+  var s = Math.max(0, Number(shade) || 0)
+  return Number(width) * (1 + s * t * t)
+}
+
 // Battery health from the full and the design capacity, for example
 // {percent: 80, text: "80% of design capacity"}.
 function batteryHealth(full, design) {

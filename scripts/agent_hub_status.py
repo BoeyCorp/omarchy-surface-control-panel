@@ -52,7 +52,9 @@ def running_agents(proc_root: Path = Path("/proc"), skip_pid: int | None = None)
 
 
 def format_reset_time(iso_str: Any, now: dt.datetime | None = None) -> str:
-    """'2026-10-21T04:00:00Z' -> 'Resets in 3h 20m - 12:00 PM' (local time)."""
+    """'2026-10-21T04:00:00Z' -> 'Resets in 3h 20m - 12:00 PM' (local time).
+    A reset a day or more away also shows the day, in Australian order:
+    'Resets in 2d 2h - Thu 22 Oct, 2:00 PM'."""
     if not iso_str:
         return ""
     try:
@@ -62,7 +64,8 @@ def format_reset_time(iso_str: Any, now: dt.datetime | None = None) -> str:
     if target.tzinfo is None:
         target = target.replace(tzinfo=dt.timezone.utc)
     now = now or dt.datetime.now(dt.timezone.utc)
-    exact = target.astimezone().strftime("%I:%M %p")
+    local = target.astimezone()
+    exact = local.strftime("%I:%M %p").lstrip("0")
     diff = (target - now).total_seconds()
     if diff <= 0:
         countdown = "Resets now"
@@ -72,6 +75,7 @@ def format_reset_time(iso_str: Any, now: dt.datetime | None = None) -> str:
         days = hours // 24
         if days > 0:
             countdown = f"Resets in {days}d {hours % 24}h"
+            exact = f"{local.strftime('%a')} {local.day} {local.strftime('%b')}, {exact}"
         elif hours > 0:
             countdown = f"Resets in {hours}h {minutes % 60}m"
         else:

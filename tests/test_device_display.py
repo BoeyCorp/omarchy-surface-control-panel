@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import display_mode
-from scripts.device_info import dmi_info, laptop_battery, parse_tlp_profile
+from scripts.device_info import au_date, dmi_info, laptop_battery, parse_tlp_profile
 
 
 def write(root: Path, name: str, value: str) -> None:
@@ -28,7 +28,13 @@ class TestDeviceInfo(unittest.TestCase):
                                 ("bios_version", "33.104.143"), ("bios_date", "06/30/2026")):
                 write(root, name, value)
             self.assertEqual(dmi_info(root), {"vendor": "Microsoft Corporation", "product": "Surface Laptop Studio",
-                                              "firmware": "33.104.143", "firmwareDate": "06/30/2026"})
+                                              "firmware": "33.104.143", "firmwareDate": "30 Jun 2026"})
+
+    def test_au_date(self) -> None:
+        self.assertEqual(au_date("06/30/2026"), "30 Jun 2026")
+        self.assertEqual(au_date("01/05/2025"), "5 Jan 2025")
+        self.assertEqual(au_date(""), "")
+        self.assertEqual(au_date("2026-06-30"), "2026-06-30")
 
     def test_laptop_battery_energy_and_charge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

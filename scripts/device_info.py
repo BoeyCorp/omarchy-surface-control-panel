@@ -8,6 +8,7 @@ Everything here is readable without root.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import subprocess
 from pathlib import Path
@@ -32,12 +33,23 @@ def read_int(path: Path) -> int:
         return -1
 
 
+def au_date(dmi_date: str) -> str:
+    """DMI gives the firmware date in US order (MM/DD/YYYY). Show it in
+    Australian order, as the rest of the panel does: "30 Jun 2026". Any other
+    form is returned as it is."""
+    try:
+        d = dt.datetime.strptime(dmi_date, "%m/%d/%Y")
+    except ValueError:
+        return dmi_date
+    return f"{d.day} {d.strftime('%b')} {d.year}"
+
+
 def dmi_info(root: Path = DMI) -> dict[str, str]:
     return {
         "vendor": read(root / "sys_vendor"),
         "product": read(root / "product_name"),
         "firmware": read(root / "bios_version"),
-        "firmwareDate": read(root / "bios_date"),
+        "firmwareDate": au_date(read(root / "bios_date")),
     }
 
 

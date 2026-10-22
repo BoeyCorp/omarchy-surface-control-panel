@@ -327,3 +327,19 @@ test("accessoryState finds the Slim Pen and the Slim Pen 2", () => {
   assert.equal(Model.accessoryKind("Surface Penguin"), "")
   assert.equal(Model.accessoryKind("Open Speaker"), "")
 })
+
+test("tiltAngle combines both axes and stays within 90 degrees", () => {
+  assert.equal(Model.tiltAngle(0, 0), 0)
+  assert.equal(Model.tiltAngle(30, 40), 50)
+  assert.equal(Model.tiltAngle(-30, -40), 50)
+  assert.equal(Model.tiltAngle(90, 90), 90)
+  assert.equal(Model.tiltAngle(undefined, null), 0)
+})
+
+test("tiltWidth widens a tilted line and ignores tilt when shade is 0", () => {
+  assert.equal(Model.tiltWidth(8, 0, 2), 8)
+  assert.equal(Model.tiltWidth(8, 60, 2), 24)
+  assert.equal(Model.tiltWidth(8, 85, 2), 24)
+  assert.equal(Model.tiltWidth(8, 30, 2), 12)
+  assert.equal(Model.tiltWidth(8, 60, 0), 8)
+})

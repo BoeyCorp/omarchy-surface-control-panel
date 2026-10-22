@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.agent_hub_status import build_status, classify_process, format_reset_time, running_agents
 from scripts.accessory_models import device_ids, parse_modalias
 from scripts.backlight_watch import read_percent
+from scripts.pen_tilt import find_stylus, has_tilt, to_degrees
 
 NOW = dt.datetime(2026, 10, 20, 4, 0, tzinfo=dt.timezone.utc)
 
@@ -43,6 +47,17 @@ class TestAgentHubStatus(unittest.TestCase):
         self.assertTrue(format_reset_time("2026-10-20T04:30:00Z", NOW).startswith("Resets in 30m - "))
         self.assertTrue(format_reset_time("2026-10-20T07:20:00Z", NOW).startswith("Resets in 3h 20m - "))
         self.assertTrue(format_reset_time("2026-10-22T06:00:00Z", NOW).startswith("Resets in 2d 2h - "))
+
+    def test_format_reset_time_au_order(self) -> None:
+        # No leading zero on the hour; a reset days away shows "Thu 22 Oct".
+        try:
+            with mock.patch.dict(os.environ, {"TZ": "Australia/Perth"}):
+                time.tzset()
+                self.assertEqual(format_reset_time("2026-10-20T05:00:00Z", NOW), "Resets in 1h 0m - 1:00 PM")
+                self.assertEqual(format_reset_time("2026-10-22T06:00:00Z", NOW),
+                                 "Resets in 2d 2h - Thu 22 Oct, 2:00 PM")
+        finally:
+            time.tzset()
 
     def test_build_status(self) -> None:
         cache = {
@@ -122,6 +137,30 @@ class TestAgentHubRobustness(unittest.TestCase):
         self.assertEqual(classify_process(["git", "commit", "-m", "fix codex"]), "")
         self.assertEqual(classify_process(["node", "/usr/bin/codex", "exec"]), "Codex")
 
+
+
+class TestPenTilt(unittest.TestCase):
+    def test_has_tilt(self) -> None:
+        self.assertTrue(has_tilt("1000d000003"))  # the iptsd stylus: X, Y, pressure, tilt X/Y
+        self.assertFalse(has_tilt("273800000000003"))  # the touchscreen: no tilt
+        self.assertTrue(has_tilt("0 c000000"))  # two words, tilt in the low word
+        self.assertFalse(has_tilt("not hex"))
+
+    def test_to_degrees(self) -> None:
+        self.assertAlmostEqual(to_degrees(5730, -9000, 9000, 5730), 57.2958, places=3)  # 1 rad
+        self.assertEqual(to_degrees(4500, -9000, 9000, 0), 45.0)  # no resolution: range = ±90°
+        self.assertEqual(to_degrees(10, 0, 0, 0), 0.0)
+
+    def test_find_stylus_skips_touchscreen(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for node, name, bits in (("event29", "IPTSD Virtual Touchscreen 045E:0C1B", "273800000000003"),
+                                     ("event30", "IPTSD Virtual Stylus 045E:0C1B", "1000d000003")):
+                (root / node / "device/capabilities").mkdir(parents=True)
+                (root / node / "device/name").write_text(name + "\n")
+                (root / node / "device/capabilities/abs").write_text(bits + "\n")
+            self.assertEqual(find_stylus(root), Path("/dev/input/event30"))
+            self.assertIsNone(find_stylus(root / "missing"))
 
 if __name__ == "__main__":
     unittest.main()

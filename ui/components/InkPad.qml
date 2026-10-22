@@ -1,14 +1,18 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import "../theme"
 import "../../model/SurfaceModel.js" as SurfaceModel
 
-// Pen scratchpad with pressure. The pen tip draws with a width from its
-// pressure (SurfaceModel.pressureWidth and the firmness curve); the pen's
-// eraser end erases; a finger or the mouse draws at a fixed pressure.
-// A strip under the canvas graphs the last pressure samples.
+// Pen scratchpad with pressure and tilt. The pen tip draws with a width from
+// its pressure (SurfaceModel.pressureWidth and the firmness curve), made wider
+// when the pen leans (SurfaceModel.tiltWidth), as a pencil that shades on its
+// side. The pen's eraser end erases; a finger or the mouse draws at a fixed
+// pressure. Two gauges under the canvas graph the last pressure and tilt
+// samples. Qt Quick gives no tilt to QML, so scripts/pen_tilt.py reads it
+// from the stylus device.
 ColumnLayout {
   id: root
 
@@ -16,6 +20,15 @@ ColumnLayout {
   property int strokeWidth: 6
   property real firmness: 1.0
   property real lastPressure: 0
+  // Tilt in degrees on each axis (0 = upright), from scripts/pen_tilt.py.
+  property real tiltX: 0
+  property real tiltY: 0
+  readonly property real tiltAngle: SurfaceModel.tiltAngle(tiltX, tiltY)
+  // How much a lean widens the line: 0 = off, 1 = shade, 2 = broad.
+  property real tiltShade: 1
+  // "" when tilt works, else "no-access" or "no-device" (from the script).
+  property string tiltError: ""
+  readonly property string scriptDir: decodeURIComponent(String(Qt.resolvedUrl("../../scripts")).replace(/^file:\/\//, ""))
   readonly property string notesDir: Quickshell.env("HOME") + "/Pictures/SurfaceNotes"
   readonly property color fg: Color.foreground
 
@@ -38,6 +51,12 @@ ColumnLayout {
       options: [{ value: "0.6", label: "Soft" }, { value: "1", label: "Normal" }, { value: "1.8", label: "Firm" }]
       value: String(root.firmness)
       onChosen: function(v) { root.firmness = Number(v) }
+    }
+
+    ChoiceChips {
+      options: [{ value: "0", label: "Tilt off" }, { value: "1", label: "Shade" }, { value: "2", label: "Broad" }]
+      value: String(root.tiltShade)
+      onChosen: function(v) { root.tiltShade = Number(v) }
     }
 
     Row {
@@ -93,6 +112,32 @@ ColumnLayout {
     }
   }
 
+  // The pen tip's line width: pressure first, then tilt.
+  function penWidth(pressure) {
+    return SurfaceModel.tiltWidth(SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness),
+      root.tiltAngle, root.tiltShade)
+  }
+
+  // Reads the tilt while the Scratchpad shows. The script stops with the shell.
+  Process {
+    id: tiltProc
+    running: root.visible
+    command: ["python3", root.scriptDir + "/pen_tilt.py"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var msg
+        try { msg = JSON.parse(line) } catch (e) { return }
+        if (msg.error) {
+          root.tiltError = msg.error
+          return
+        }
+        root.tiltError = ""
+        root.tiltX = Number(msg.x) || 0
+        root.tiltY = Number(msg.y) || 0
+      }
+    }
+  }
+
   function save() {
     var path = root.notesDir + "/surface-note-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
     // Grab the card, not the canvas: the canvas is transparent, so a PNG of
@@ -144,9 +189,11 @@ ColumnLayout {
         redraw()
       }
 
-      function begin(pos, pressure, erase) {
-        var w = erase ? root.strokeWidth * 4 : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness)
-        current = { color: String(root.inkColor), erase: erase, points: [{ x: pos.x, y: pos.y, w: w }] }
+      // `pen` is true for the pen tip: only the pen tip uses tilt.
+      function begin(pos, pressure, erase, pen) {
+        var w = erase ? root.strokeWidth * 4
+          : pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness)
+        current = { color: String(root.inkColor), erase: erase, pen: !!pen, points: [{ x: pos.x, y: pos.y, w: w }] }
         strokes.push(current)
         // A dot, so a tap still leaves a mark.
         pending.push({ color: current.color, erase: erase, from: { x: pos.x, y: pos.y }, to: { x: pos.x + 0.1, y: pos.y + 0.1 }, w: w })
@@ -156,7 +203,8 @@ ColumnLayout {
       function extend(pos, pressure) {
         if (!current) return
         var last = current.points[current.points.length - 1]
-        var w = current.erase ? root.strokeWidth * 4 : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness)
+        var w = current.erase ? root.strokeWidth * 4
+          : current.pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness)
         current.points.push({ x: pos.x, y: pos.y, w: w })
         pending.push({ color: current.color, erase: current.erase, from: last, to: { x: pos.x, y: pos.y }, w: (last.w + w) / 2 })
         requestPaint()
@@ -200,15 +248,16 @@ ColumnLayout {
         ctx.globalCompositeOperation = "source-over"
       }
 
-      // Pen tip: pressure from the tablet.
+      // Pen tip: pressure from the tablet, tilt from pen_tilt.py.
       PointHandler {
         id: penTip
         acceptedDevices: PointerDevice.Stylus
         acceptedPointerTypes: PointerDevice.Pen
-        onActiveChanged: active ? ink.begin(point.position, point.pressure, false) : ink.end()
+        onActiveChanged: active ? ink.begin(point.position, point.pressure, false, true) : ink.end()
         onPointChanged: if (active) {
           root.lastPressure = point.pressure
-          graph.add(point.pressure)
+          pressureGauge.add(point.pressure)
+          tiltGauge.add(root.tiltAngle / 90)
           ink.extend(point.position, point.pressure)
         }
       }
@@ -232,7 +281,9 @@ ColumnLayout {
     Text {
       anchors.centerIn: parent
       visible: ink.strokes.length === 0
-      text: "Draw here with the Surface Pen. Press harder for a thicker line.\nTurn the pen over to erase."
+      text: "Draw here with the Surface Pen. Press harder for a thicker line."
+        + (root.tiltShade > 0 && root.tiltError === "" ? "\nLean the pen to shade with its side." : "")
+        + "\nTurn the pen over to erase."
       horizontalAlignment: Text.AlignHCenter
       color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
       font.family: Style.font.family
@@ -240,26 +291,36 @@ ColumnLayout {
     }
   }
 
-  // ----------------------------------------------------- pressure graph
-  RowLayout {
-    Layout.fillWidth: true
-    // A fixed strip: without these the graph would take the canvas's height.
-    Layout.fillHeight: false
-    Layout.preferredHeight: Style.space(54)
-    Layout.maximumHeight: Style.space(54)
+  // ------------------------------------------------------------ gauges
+  // A label, a big value and a graph of the last 240 samples (0..1).
+  component Gauge: RowLayout {
+    id: gauge
+    property string title: ""
+    property string valueText: ""
+    property string note: ""
+    property color tint: Color.accent
+    property var samples: []
+
+    function add(v) {
+      samples.push(Math.max(0, Math.min(1, Number(v) || 0)))
+      if (samples.length > 240) samples.shift()
+      plot.requestPaint()
+    }
+
     spacing: Style.space(10)
 
     ColumnLayout {
       spacing: 0
+      Layout.preferredWidth: Style.space(110)
       Text {
-        text: "PEN PRESSURE"
-        color: Color.accent
+        text: gauge.title
+        color: gauge.tint
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
         font.bold: true
       }
       Text {
-        text: Math.round(root.lastPressure * 100) + "%"
+        text: gauge.valueText
         color: root.fg
         font.family: Style.font.family
         font.pixelSize: Style.font.title
@@ -277,22 +338,17 @@ ColumnLayout {
       clip: true
 
       Canvas {
-        id: graph
+        id: plot
         anchors.fill: parent
         anchors.margins: 2
-        property var samples: []
-
-        function add(p) {
-          samples.push(Math.max(0, Math.min(1, Number(p))))
-          if (samples.length > 240) samples.shift()
-          requestPaint()
-        }
+        visible: gauge.note === ""
 
         onPaint: {
           var ctx = getContext("2d")
           ctx.clearRect(0, 0, width, height)
+          var samples = gauge.samples
           if (samples.length < 2) return
-          ctx.strokeStyle = String(Color.accent)
+          ctx.strokeStyle = String(gauge.tint)
           ctx.lineWidth = 2
           ctx.beginPath()
           var dx = width / 239
@@ -304,6 +360,84 @@ ColumnLayout {
           }
           ctx.stroke()
         }
+      }
+
+      Text {
+        anchors.fill: parent
+        anchors.margins: Style.space(6)
+        visible: gauge.note !== ""
+        text: gauge.note
+        wrapMode: Text.WordWrap
+        verticalAlignment: Text.AlignVCenter
+        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+  }
+
+  RowLayout {
+    Layout.fillWidth: true
+    // A fixed strip: without these the gauges would take the canvas's height.
+    Layout.fillHeight: false
+    Layout.preferredHeight: Style.space(54)
+    Layout.maximumHeight: Style.space(54)
+    spacing: Style.space(16)
+
+    Gauge {
+      id: pressureGauge
+      Layout.fillWidth: true
+      Layout.fillHeight: true
+      title: "PEN PRESSURE"
+      valueText: Math.round(root.lastPressure * 100) + "%"
+      tint: Color.accent
+    }
+
+    Gauge {
+      id: tiltGauge
+      Layout.fillWidth: true
+      Layout.fillHeight: true
+      title: "PEN TILT"
+      valueText: root.tiltError === "" ? Math.round(root.tiltAngle) + "\u00b0" : "\u2014"
+      tint: ThemeColors.cyan
+      note: root.tiltError === "no-access"
+        ? "Tilt needs the updated omarchy-surface package (run packaging/install-local.sh)."
+        : root.tiltError === "no-device" ? "No pen with tilt was found." : ""
+    }
+
+    // The lean direction: the dot moves from the centre toward the side the
+    // pen leans to; the edge of the circle is 90 degrees.
+    Rectangle {
+      id: compass
+      visible: root.tiltError === ""
+      Layout.preferredWidth: Style.space(50)
+      Layout.preferredHeight: Style.space(50)
+      Layout.alignment: Qt.AlignVCenter
+      radius: width / 2
+      color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.04)
+      border.width: 1
+      border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18)
+
+      Rectangle {
+        width: 1
+        height: parent.height - Style.space(10)
+        anchors.centerIn: parent
+        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
+      }
+      Rectangle {
+        width: parent.width - Style.space(10)
+        height: 1
+        anchors.centerIn: parent
+        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
+      }
+      Rectangle {
+        readonly property real reach: compass.width / 2 - width / 2 - 2
+        width: Style.space(10)
+        height: width
+        radius: width / 2
+        color: ThemeColors.cyan
+        x: compass.width / 2 - width / 2 + Math.max(-1, Math.min(1, root.tiltX / 90)) * reach
+        y: compass.height / 2 - height / 2 + Math.max(-1, Math.min(1, root.tiltY / 90)) * reach
       }
     }
   }
