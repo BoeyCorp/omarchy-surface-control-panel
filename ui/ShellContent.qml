@@ -92,6 +92,12 @@ Rectangle {
         onDeckEdited: function(deck) { root.deckEdited(deck) }
       }
 
+      WhiteboardView {
+        anchors.fill: parent
+        visible: root.activeTab === "board"
+        surfaceService: root.surfaceService
+      }
+
       SurfaceStudioView {
         anchors.fill: parent
         visible: root.activeTab === "studio"

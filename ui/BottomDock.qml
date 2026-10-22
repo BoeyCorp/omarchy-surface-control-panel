@@ -8,7 +8,7 @@ Rectangle {
   property string activeTab: "home"
   signal tabSelected(string tabId)
 
-  readonly property var tabs: ["home", "calendar", "deck", "studio"]
+  readonly property var tabs: ["home", "calendar", "deck", "board", "studio"]
 
   function cycleTab(forward) {
     var idx = tabs.indexOf(root.activeTab)
@@ -80,6 +80,7 @@ Rectangle {
         { id: "home", label: "Dashboard" },
         { id: "calendar", label: "Microsoft 365 Calendar" },
         { id: "deck", label: "Macro Shortcut Deck" },
+        { id: "board", label: "Whiteboard & To-Do" },
         { id: "studio", label: "Surface & Accessory Settings" }
       ]
 

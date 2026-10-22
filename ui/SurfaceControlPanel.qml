@@ -220,7 +220,7 @@ Item {
     // Studio pages: device | pen | dial | touch | scratchpad
     function openStudio(page: string) { surfService.showStudio(page) }
     function openTab(tabId: string) {
-      if (tabId === "home" || tabId === "calendar" || tabId === "deck" || tabId === "studio") {
+      if (["home", "calendar", "deck", "board", "studio"].indexOf(tabId) !== -1) {
         root.activeTab = tabId
         root.launch()
       }

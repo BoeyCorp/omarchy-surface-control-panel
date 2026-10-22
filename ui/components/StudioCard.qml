@@ -8,6 +8,9 @@ Rectangle {
 
   property string title: ""
   property string trailing: ""
+  // True: the body takes the card's full height (for a card with
+  // Layout.fillHeight and a list that fills it).
+  property bool fillBody: false
   default property alias content: body.data
   readonly property color fg: Color.foreground
 
@@ -50,6 +53,8 @@ Rectangle {
     anchors.leftMargin: Style.space(14)
     anchors.rightMargin: Style.space(14)
     anchors.topMargin: Style.space(10)
+    anchors.bottom: root.fillBody ? parent.bottom : undefined
+    anchors.bottomMargin: Style.space(14)
     spacing: Style.space(10)
   }
 }
