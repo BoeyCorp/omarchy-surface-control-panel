@@ -13,6 +13,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from scripts.m365_calendar import (
+    combine_sync_states,
+    fetch_ics_text as _fetch_ics_text,
+    merge_partial_m365,
+    parse_ics_events as _parse_ics_events,
     private_dir,
     write_private,
     add_local_event,
@@ -724,6 +728,77 @@ END:VCALENDAR
         self.assertEqual(by["All hands"], ["2026-10-13", "2026-11-10", "2026-12-08"])
         self.assertEqual(by["Month end"], ["2026-10-30", "2026-11-27"])
         self.assertEqual(by["Anniversary"], ["2026-11-05"])
+
+
+class TestOldRecurringSeries(unittest.TestCase):
+    """Review bug 1: the occurrence limit counted from DTSTART, so a series
+    that started long ago showed no events in the window."""
+
+    UTC = dt.timezone.utc
+
+    def ics(self, rrule: str, start: str = "20250106T010000Z") -> str:
+        return ("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:s1\nSUMMARY:Standup\n"
+                f"DTSTART:{start}\nDTEND:{start[:9]}011500Z\nRRULE:{rrule}\nEND:VEVENT\nEND:VCALENDAR\n")
+
+    def window(self):
+        start = dt.datetime(2026, 10, 1, tzinfo=self.UTC)
+        return start, start + dt.timedelta(days=30)
+
+    def test_weekday_series_from_2025_shows_in_window(self) -> None:
+        events = _parse_ics_events(self.ics("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"), *self.window())
+        self.assertEqual(len(events), 22)  # the weekdays of 1–30 Oct 2026 (end exclusive of 31)
+
+    def test_daily_series_from_2025(self) -> None:
+        events = _parse_ics_events(self.ics("FREQ=DAILY"), *self.window())
+        self.assertEqual(len(events), 30)
+
+    def test_count_still_counts_from_dtstart(self) -> None:
+        self.assertEqual(_parse_ics_events(self.ics("FREQ=DAILY;COUNT=10"), *self.window()), [])
+        events = _parse_ics_events(self.ics("FREQ=DAILY;COUNT=10", start="20260925T010000Z"), *self.window())
+        self.assertEqual(len(events), 4)  # 25–30 Sep are before the window; 1–4 Oct are in it
+
+    def test_until_before_window(self) -> None:
+        self.assertEqual(_parse_ics_events(self.ics("FREQ=DAILY;UNTIL=20260101T000000Z"), *self.window()), [])
+
+    def test_monthly_series_from_2020(self) -> None:
+        events = _parse_ics_events(self.ics("FREQ=MONTHLY;BYDAY=2TU", start="20200114T010000Z"), *self.window())
+        starts = [dt.datetime.fromtimestamp(e["startMs"] / 1000, self.UTC).date() for e in events]
+        self.assertEqual(starts, [dt.date(2026, 10, 13)])  # the 2nd Tuesday of October 2026
+
+
+class TestSyncStateAndCaches(unittest.TestCase):
+    def test_failed_ics_does_not_hide_live_m365(self) -> None:
+        state = combine_sync_states("error: timed out", "live (M365)")
+        self.assertTrue(state.startswith("live (M365)"))
+        self.assertIn("error: timed out", state)
+        self.assertEqual(combine_sync_states("unconfigured", "live (M365)"), "live (M365)")
+        self.assertEqual(combine_sync_states("live", "live (M365)"), "live")
+        self.assertEqual(combine_sync_states("error: x", ""), "error: x")
+
+    def test_partial_sync_keeps_later_cached_events(self) -> None:
+        fresh = [{"id": "a", "startMs": 100, "endMs": 110}, {"id": "b", "startMs": 200, "endMs": 210}]
+        cached = [{"id": "a", "startMs": 100, "endMs": 110},
+                  {"id": "gone", "startMs": 150, "endMs": 160},   # before the last fresh event: deleted
+                  {"id": "later", "startMs": 900, "endMs": 910}]  # on a page that failed: kept
+        self.assertEqual([e["id"] for e in merge_partial_m365(fresh, cached)], ["a", "b", "later"])
+
+    def test_ics_cache_needs_the_same_url(self) -> None:
+        body = "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+            resp = MagicMock()
+            resp.read.return_value = body.encode()
+            resp.__enter__.return_value = resp
+            with patch("urllib.request.urlopen", return_value=resp):
+                self.assertEqual(_fetch_ics_text("https://a.example/cal.ics"), (body, "live"))
+            with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+                text, state = _fetch_ics_text("https://a.example/cal.ics")
+                self.assertEqual((text, state), (body, "cached (offline)"))
+                # Another URL does not get the cache of the first one.
+                self.assertEqual(_fetch_ics_text("https://b.example/cal.ics"), ("", "error: offline"))
+            # No URL: the cache goes away, so its events go too.
+            self.assertEqual(_fetch_ics_text(""), ("", "unconfigured"))
+            self.assertEqual(list(Path(tmp).rglob("m365.ics*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

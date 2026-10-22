@@ -62,3 +62,24 @@ test("syncLabel and syncErrorText keep the pill short", () => {
   assert.equal(M.syncErrorText("error: timed out"), "Sync failed: timed out")
   assert.equal(M.syncErrorText("live"), "")
 })
+
+test("meetingAlertsDue picks timed meetings inside the lead time, once", () => {
+  const now = Date.UTC(2026, 9, 22, 1, 0)
+  const ev = (id, mins, extra = {}) => ({ id, startMs: now + mins * 60000, endMs: now + (mins + 30) * 60000, ...extra })
+  const events = [
+    ev("soon", 2), ev("later", 10), ev("past", -5), ev("justStarted", -0.5),
+    ev("allday", 1, { isAllDay: true }), ev("cancelled", 1, { isCancelled: true }),
+    ev("free", 1, { status: "FREE" }), ev("declined", 1, { response: "Declined" }),
+  ]
+  assert.deepEqual([...M.meetingAlertsDue(events, now, 2, {}).map(e => e.id)], ["soon", "justStarted"])
+  const alerted = { [M.alertKey(events[0])]: true }
+  assert.deepEqual([...M.meetingAlertsDue(events, now, 2, alerted).map(e => e.id)], ["justStarted"])
+  assert.equal(M.meetingAlertsDue(events, now, 0, {}).length, 0)
+})
+
+test("meetingAlertText says when and where", () => {
+  const now = Date.UTC(2026, 9, 22, 1, 0)
+  assert.deepEqual(JSON.parse(JSON.stringify(M.meetingAlertText({ title: "Standup", startMs: now + 120000, startText: "9:02 AM", location: "Room 4" }, now))),
+    { title: "Standup", body: "Starts in 2 min \u2022 9:02 AM \u2022 Room 4" })
+  assert.equal(M.meetingAlertText({ startMs: now }, now).body, "Starting now")
+})

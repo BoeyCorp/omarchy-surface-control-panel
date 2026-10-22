@@ -12,12 +12,15 @@ Rectangle {
   property var surfaceService: null
   property var agentService: null
   property var deckData: ({})
+  property int targetWorkspace: 10
   property string activeTab: "home"
 
   signal closeAppRequested()
   signal closeOverlayRequested()
   // The owner sets activeTab; this item only asks for a change.
   signal tabRequested(string tabId)
+  // The deck editor changed the deck: the panel saves it.
+  signal deckEdited(var deck)
 
   color: Color.background
   focus: true
@@ -54,6 +57,7 @@ Rectangle {
       Layout.fillWidth: true
       systemService: root.systemService
       surfaceService: root.surfaceService
+      targetWorkspace: root.targetWorkspace
       onCloseAppRequested: root.closeAppRequested()
       onCloseOverlayRequested: root.closeAppRequested()
     }
@@ -85,6 +89,7 @@ Rectangle {
         systemService: root.systemService
         calendarService: root.calendarService
         agentService: root.agentService
+        onDeckEdited: function(deck) { root.deckEdited(deck) }
       }
 
       SurfaceStudioView {

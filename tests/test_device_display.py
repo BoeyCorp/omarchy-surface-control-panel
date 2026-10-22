@@ -79,7 +79,7 @@ class TestDisplayMode(unittest.TestCase):
 
     def test_monitor_rule_keeps_the_layout(self) -> None:
         self.assertEqual(display_mode.monitor_rule(MONITOR, "60"),
-                         'hl.monitor({ output = "eDP-1", mode = "2400x1600@60.00", position = "0x0", scale = 1.6, vrr = 0 })')
+                         'hl.monitor({ output = "eDP-1", mode = "2400x1600@60.00", position = "0x0", scale = 1.6, vrr = 0, transform = 0 })')
         rotated = dict(MONITOR, transform=1, name='a"b')
         self.assertIn('output = "a\\"b"', display_mode.monitor_rule(rotated, "120"))
         self.assertTrue(display_mode.monitor_rule(rotated, "120").endswith("transform = 1 })"))
@@ -97,6 +97,26 @@ class TestDisplayMode(unittest.TestCase):
         self.assertEqual(self.run_main(["list", "eDP-1"], "not json")[0], 1)
         self.assertIn("not found", self.run_main(["list", "HDMI-A-9"], json.dumps([MONITOR]))[1]["error"])
 
+
+    def test_rotate_turns_the_screen_pen_and_touch(self) -> None:
+        calls = []
+
+        def fake(*args):
+            calls.append(args)
+            return json.dumps([MONITOR]) if args[0] == "monitors" else "ok"
+
+        out = io.StringIO()
+        with mock.patch.object(display_mode, "hyprctl", side_effect=fake), redirect_stdout(out):
+            code = display_mode.main(["rotate", "eDP-1", "1"])
+        self.assertEqual((code, json.loads(out.getvalue())["transform"]), (0, 1))
+        evals = [a[1] for a in calls if a[0] == "eval"]
+        self.assertTrue(evals[0].startswith('hl.monitor({ output = "eDP-1", mode = "2400x1600@120.00"'))
+        self.assertTrue(evals[0].endswith("transform = 1 })"))
+        self.assertEqual(evals[1], "hl.config({ input = { tablet = { transform = 1 }, touchdevice = { transform = 1 } } })")
+        # Back to normal: the rule must say transform = 0, or Hyprland keeps
+        # the old rotation.
+        self.assertTrue(display_mode.monitor_rule(dict(MONITOR, transform=1), 120, 0).endswith("transform = 0 })"))
+        self.assertEqual(self.run_main(["rotate", "eDP-1", "5"], json.dumps([MONITOR]))[0], 1)
 
 if __name__ == "__main__":
     unittest.main()

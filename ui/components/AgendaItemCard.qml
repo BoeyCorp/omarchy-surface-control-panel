@@ -128,6 +128,7 @@ Rectangle {
       Text {
         Layout.fillWidth: true
         text: String((root.eventData && root.eventData.title) || "Untitled Event")
+        textFormat: Text.PlainText
         color: Color.foreground
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -155,6 +156,7 @@ Rectangle {
         visible: root.location !== ""
         Layout.fillWidth: true
         text: "📍 " + root.location
+        textFormat: Text.PlainText
         color: Color.foreground
         opacity: 0.8
         font.family: Style.font.family
@@ -166,6 +168,7 @@ Rectangle {
         visible: root.organizer !== ""
         Layout.fillWidth: true
         text: "Organizer: " + root.organizer
+        textFormat: Text.PlainText
         color: Color.foreground
         opacity: 0.8
         font.family: Style.font.family
@@ -186,13 +189,15 @@ Rectangle {
       }
     }
 
+    // JOIN is the most-used tap on a card: a bigger button, and a hit area
+    // larger again, so a tap near its edge joins and does not open details.
     Rectangle {
       visible: root.teamsUrl !== ""
       Layout.alignment: Qt.AlignVCenter
-      width: Style.space(56)
-      height: Style.space(28)
-      radius: Style.space(6)
-      color: Qt.rgba(root.stripeColor.r, root.stripeColor.g, root.stripeColor.b, 0.22)
+      width: Style.space(64)
+      height: Style.space(36)
+      radius: Style.space(8)
+      color: Qt.rgba(root.stripeColor.r, root.stripeColor.g, root.stripeColor.b, joinArea.pressed ? 0.4 : 0.22)
       border.width: 1
       border.color: root.stripeColor
 
@@ -206,7 +211,9 @@ Rectangle {
       }
 
       MouseArea {
+        id: joinArea
         anchors.fill: parent
+        anchors.margins: -Style.space(8)
         onClicked: root.joinClicked(root.teamsUrl)
       }
     }

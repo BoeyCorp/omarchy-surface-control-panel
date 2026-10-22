@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import html
 import json
 import os
@@ -507,11 +508,16 @@ def fetch_omaoutlook_m365_events(
                 seen.add(key)
                 out.append(ev)
 
+    # Only a complete calendarview replaces the cache. After a partial one
+    # (a later page failed) or the 25-event fallback, the old cached events
+    # that did not come again fill the gap, and the state is "cached".
+    complete = False
     any_ok = False
     try:
         for payload in m365_pages(get_json, calendar_url):
             take(payload)
             any_ok = True
+        complete = any_ok
     except Exception:
         pass
     if not any_ok:
@@ -522,7 +528,7 @@ def fetch_omaoutlook_m365_events(
         except Exception:
             pass
 
-    if any_ok:
+    if complete:
         out.sort(key=lambda e: (e["startMs"], e["endMs"]))
         try:
             write_private(cache_file, json.dumps({"updatedMs": int(time.time() * 1000), "events": out}, indent=2) + "\n")
@@ -532,9 +538,29 @@ def fetch_omaoutlook_m365_events(
 
     cached = read_json_safe(cache_file)
     items = cached.get("events", [])
-    if isinstance(items, list):
-        return items, "cached (M365)"
+    old = [ev for ev in items if isinstance(ev, dict)] if isinstance(items, list) else []
+    if any_ok:
+        return merge_partial_m365(out, old), "cached (M365, partial sync)"
+    if old:
+        return old, "cached (M365)"
     return [], ""
+
+
+def merge_partial_m365(fresh: list[dict[str, Any]], cached: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The events of a partial sync, plus the cached events that it did not
+    get again. calendarview pages come in start order, so a cached event that
+    starts at or before the last fresh event and did not come again was
+    deleted: it is dropped. Later cached events stay."""
+    ids = {str(ev.get("id") or "") for ev in fresh}
+    last_start = max((int(ev.get("startMs") or 0) for ev in fresh), default=0)
+    merged = list(fresh)
+    for ev in cached:
+        if str(ev.get("id") or "") in ids:
+            continue
+        if int(ev.get("startMs") or 0) > last_start:
+            merged.append(ev)
+    merged.sort(key=lambda e: (e.get("startMs", 0), e.get("endMs", 0)))
+    return merged
 
 
 def create_m365_remote_event(title: str, start_dt: dt.datetime, end_dt: dt.datetime) -> dict[str, Any] | None:
@@ -874,58 +900,28 @@ def build_event_from_props(
         rrule_parts = dict(
             item.split("=", 1) for item in rrule.split(";") if "=" in item
         )
-        freq = rrule_parts.get("FREQ", "").upper()
-        interval = max(1, int(rrule_parts.get("INTERVAL", 1)))
-        count = int(rrule_parts.get("COUNT", 999999)) if "COUNT" in rrule_parts else 999999
+        try:
+            count = int(rrule_parts["COUNT"]) if "COUNT" in rrule_parts else None
+        except ValueError:
+            count = None
         until_dt = (
             parse_ics_datetime(rrule_parts["UNTIL"], local_tz)
             if "UNTIL" in rrule_parts
-            else window_end
+            else None
         )
-        effective_end = min(window_end, until_dt or window_end)
-
-        byday_str = rrule_parts.get("BYDAY", "").strip()
-        target_wds: list[int] = []
-        if byday_str:
-            for d in byday_str.split(","):
-                code = d.strip()[-2:].upper()
-                if code in WEEKDAYS:
-                    target_wds.append(WEEKDAYS[code])
-            target_wds = sorted(set(target_wds))
-
-        if freq == "WEEKLY":
-            if target_wds:
-                week_monday = dtstart.date() - dt.timedelta(days=dtstart.weekday())
-                w = 0
-                while len(occurrences) < count and len(occurrences) < 120:
-                    week_start = week_monday + dt.timedelta(weeks=w * interval)
-                    if week_start > effective_end.date():
-                        break
-                    for wd in target_wds:
-                        cand_date = week_start + dt.timedelta(days=wd)
-                        cand_dt = dt.datetime.combine(cand_date, dtstart.time()).replace(tzinfo=dtstart.tzinfo)
-                        if cand_dt < dtstart:
-                            continue
-                        if cand_dt > effective_end:
-                            continue
-                        if cand_dt not in occurrences:
-                            occurrences.append(cand_dt)
-                        if len(occurrences) >= count or len(occurrences) >= 120:
-                            break
-                    w += 1
-            else:
-                cur = dtstart + dt.timedelta(weeks=interval)
-                while cur <= effective_end and len(occurrences) < min(count, 120):
-                    occurrences.append(cur)
-                    cur += dt.timedelta(weeks=interval)
-        elif freq == "DAILY":
-            cur = dtstart + dt.timedelta(days=interval)
-            while cur <= effective_end and len(occurrences) < min(count, 120):
-                if not target_wds or cur.weekday() in target_wds:
-                    occurrences.append(cur)
-                cur += dt.timedelta(days=interval)
-        elif freq in ("MONTHLY", "YEARLY"):
-            occurrences = monthly_occurrences(dtstart, rrule_parts, freq, interval, count, effective_end)
+        effective_end = min(window_end, until_dt) if until_dt else window_end
+        # COUNT counts from DTSTART, so walk the series from its start. Keep
+        # only the occurrences that reach into the window: a series that
+        # started years ago still shows today.
+        occurrences = []
+        for n, occ in enumerate(rrule_dates(dtstart, rrule_parts, effective_end), start=1):
+            if count is not None and n > count:
+                break
+            if occ + duration < window_start:
+                continue
+            occurrences.append(occ)
+            if len(occurrences) >= MAX_OCCURRENCES:
+                break
 
     occurrences = [occ for occ in occurrences if not is_excluded(occ)]
     occurrences.sort()
@@ -970,17 +966,57 @@ def nth_weekday(year: int, month: int, weekday: int, n: int) -> dt.date | None:
     return day if day.month == month else None
 
 
-def monthly_occurrences(
-    dtstart: dt.datetime,
-    rule: dict[str, str],
-    freq: str,
-    interval: int,
-    count: int,
-    end: dt.datetime,
-    limit: int = 120,
-) -> list[dt.datetime]:
+# A safety limit: at most this many occurrences of one series in the window,
+# and at most this many steps through a series (a daily series of 30 years).
+MAX_OCCURRENCES = 400
+MAX_RRULE_STEPS = 12000
+
+
+def rrule_dates(dtstart: dt.datetime, rule: dict[str, str], end: dt.datetime):
+    """The starts of a recurring series in time order, from DTSTART (always
+    the first) up to `end`. Supports DAILY, WEEKLY (with BYDAY), MONTHLY and
+    YEARLY (see monthly_dates). COUNT is the caller's job."""
+    freq = rule.get("FREQ", "").upper()
+    try:
+        interval = max(1, int(rule.get("INTERVAL", 1)))
+    except ValueError:
+        interval = 1
+    target_wds = sorted({WEEKDAYS[d.strip()[-2:].upper()] for d in rule.get("BYDAY", "").split(",")
+                         if d.strip()[-2:].upper() in WEEKDAYS})
+
+    if dtstart > end:
+        return
+    yield dtstart
+    if freq == "WEEKLY" and target_wds:
+        week_monday = dtstart.date() - dt.timedelta(days=dtstart.weekday())
+        for w in range(MAX_RRULE_STEPS):
+            week_start = week_monday + dt.timedelta(weeks=w * interval)
+            for wd in target_wds:
+                cand = dt.datetime.combine(week_start + dt.timedelta(days=wd), dtstart.time()).replace(tzinfo=dtstart.tzinfo)
+                if cand <= dtstart:
+                    continue
+                if cand > end:
+                    return
+                yield cand
+    elif freq in ("WEEKLY", "DAILY"):
+        step = dt.timedelta(weeks=interval) if freq == "WEEKLY" else dt.timedelta(days=interval)
+        cur = dtstart
+        for _ in range(MAX_RRULE_STEPS):
+            cur += step
+            if cur > end:
+                return
+            if freq == "WEEKLY" or not target_wds or cur.weekday() in target_wds:
+                yield cur
+    elif freq in ("MONTHLY", "YEARLY"):
+        for cand in monthly_dates(dtstart, rule, freq, interval, end):
+            if cand > dtstart:
+                yield cand
+
+
+def monthly_dates(dtstart: dt.datetime, rule: dict[str, str], freq: str, interval: int, end: dt.datetime):
     """FREQ=MONTHLY (BYMONTHDAY, or BYDAY with a position such as "2TU" or
-    "-1FR") and FREQ=YEARLY (the DTSTART date, or BYMONTH with those)."""
+    "-1FR") and FREQ=YEARLY (the DTSTART date, or BYMONTH with those), in
+    time order up to `end`."""
     step = interval * (12 if freq == "YEARLY" else 1)
     months = [int(m) for m in rule.get("BYMONTH", "").split(",") if m.strip().lstrip("-").isdigit()]
     monthdays = [int(d) for d in rule.get("BYMONTHDAY", "").split(",") if d.strip().lstrip("-").isdigit()]
@@ -992,9 +1028,10 @@ def monthly_occurrences(
             pos = int(m.group(1)) if m.group(1) else int(rule.get("BYSETPOS", "1") or 1)
             bydays.append((pos, WEEKDAYS[m.group(2)]))
 
-    out: list[dt.datetime] = []
     year, month = dtstart.year, dtstart.month
-    for _ in range(limit * 2):
+    for _ in range(MAX_RRULE_STEPS):
+        if dt.datetime(year, month, 1, tzinfo=dtstart.tzinfo) > end:
+            return
         target_months = months if (freq == "YEARLY" and months) else [month]
         for mon in target_months:
             dates: list[dt.date] = []
@@ -1010,15 +1047,12 @@ def monthly_occurrences(
                 cand = dt.datetime.combine(date, dtstart.time()).replace(tzinfo=dtstart.tzinfo)
                 if cand < dtstart:
                     continue
-                if cand > end or len(out) >= min(count, limit):
-                    return out
-                out.append(cand)
+                if cand > end:
+                    return
+                yield cand
         month += step
         year += (month - 1) // 12
         month = (month - 1) % 12 + 1
-        if dt.datetime(year, month, 1, tzinfo=dtstart.tzinfo) > end:
-            break
-    return out
 
 
 def format_clock(value: dt.datetime) -> str:
@@ -1550,6 +1584,9 @@ def paste_ics_from_clipboard() -> bool:
 
 def fetch_ics_text(ics_url: str) -> tuple[str, str]:
     cached_ics = private_dir(cache_dir()) / "m365.ics"
+    # The hash of the URL that the cache came from. A cache from another URL
+    # (or with no URL set) is not used: removed meetings would stay.
+    cached_key = cached_ics.with_suffix(".ics.key")
 
     url = ics_url.strip()
     if url.lower().startswith("webcal://"):
@@ -1557,6 +1594,20 @@ def fetch_ics_text(ics_url: str) -> tuple[str, str]:
     # Only web URLs: urllib also opens file:// and ftp:// URLs.
     if url and not url.lower().startswith(("https://", "http://")):
         return "", "error: the ICS URL must start with https://"
+
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest() if url else ""
+    try:
+        cache_ok = bool(key) and cached_ics.is_file() and cached_key.read_text(encoding="utf-8").strip() == key
+    except OSError:
+        cache_ok = False
+    if not url:
+        # The feed was removed: drop its cache, so its events go away.
+        for stale in (cached_ics, cached_key):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return "", "unconfigured"
 
     if url:
         try:
@@ -1568,15 +1619,33 @@ def fetch_ics_text(ics_url: str) -> tuple[str, str]:
                 body = resp.read().decode("utf-8", errors="replace")
                 if "BEGIN:VCALENDAR" in body:
                     write_private(cached_ics, body)
+                    write_private(cached_key, key + "\n")
                     return body, "live"
         except Exception as exc:
-            if cached_ics.is_file():
+            if cache_ok:
                 return cached_ics.read_text(encoding="utf-8", errors="replace"), f"cached ({exc})"
             return "", f"error: {exc}"
 
-    if cached_ics.is_file():
+    if cache_ok:
         return cached_ics.read_text(encoding="utf-8", errors="replace"), "cached"
-    return "", "unconfigured"
+    return "", "error: the ICS URL did not return a calendar"
+
+
+def state_rank(state: str) -> int:
+    s = state.lower()
+    return 3 if s.startswith("live") else 2 if s.startswith("cached") else 1 if s.startswith("error") else 0
+
+
+def combine_sync_states(ics_state: str, m365_state: str) -> str:
+    """One state for the header from the two sources. The better source sets
+    it (live > cached > error), so a failed ICS feed does not hide a live
+    M365 sync; a problem with the other source is added in brackets."""
+    if not m365_state or ics_state == "unconfigured":
+        return m365_state or ics_state
+    best, other = (ics_state, m365_state) if state_rank(ics_state) >= state_rank(m365_state) else (m365_state, ics_state)
+    if state_rank(other) < 3:
+        return f"{best} [other source: {other}]"
+    return best
 
 
 def resolve_configured_ics_url(cli_url: str) -> str:
@@ -1627,8 +1696,8 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
 
     if ics_text:
         add_unique(parse_ics_events(ics_text, window_start, window_end), "ics")
-    if m365_state and sync_state == "unconfigured":
-        sync_state = m365_state
+    ics_state = sync_state
+    sync_state = combine_sync_states(ics_state, m365_state)
 
     add_unique(load_omaoutlook_calendar(local_tz, window_start, window_end), "omaoutlook")
     add_unique(load_local_events(local_tz, window_start, window_end), "local")
@@ -1639,8 +1708,9 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
         "updatedMs": int(now.timestamp() * 1000),
         "todayKey": now.strftime("%Y-%m-%d"),
         "syncState": sync_state,
+        "icsState": ics_state,
+        "m365State": m365_state,
         "icsConfigured": bool(effective_url) or bool(m365_state),
-        "icsUrl": effective_url,
         "outlook": outlook,
         "events": events,
     }

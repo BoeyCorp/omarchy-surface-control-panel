@@ -117,7 +117,7 @@ def is_antigravity_group(name: str) -> bool:
 
 
 def provider_groups(cache: dict[str, Any], provider: str) -> list[dict[str, Any]]:
-    data = cache.get("providers") or {}.get(provider) or cache.get(f"{provider}Data") or {}
+    data = (cache.get("providers") or {}).get(provider) or cache.get(f"{provider}Data") or {}
     groups = list(data.get("quotaGroups") or [])
     if groups:
         return groups
@@ -163,8 +163,8 @@ def num(value: Any, kind: type = int) -> Any:
 
 def provider_overview(cache: dict[str, Any], provider: str, default_model: str,
                       counts: dict[str, Any], now: dt.datetime | None) -> dict[str, Any]:
-    data = cache.get("providers") or {}.get(provider) or cache.get(f"{provider}Data") or {}
-    status = cache.get("quotaStatus") or {}.get(provider) or {}
+    data = (cache.get("providers") or {}).get(provider) or cache.get(f"{provider}Data") or {}
+    status = (cache.get("quotaStatus") or {}).get(provider) or {}
     model = data.get("currentModel") or default_model
     if str(model).startswith("<"):
         model = default_model

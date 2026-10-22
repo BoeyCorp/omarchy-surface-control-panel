@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_hub_status import build_status, classify_process, format_reset_time, running_agents
+from scripts.agent_hub_status import (build_status, classify_process, format_reset_time, provider_overview,
+                                      running_agents)
 from scripts.accessory_models import device_ids, parse_modalias
 from scripts.backlight_watch import read_percent
 from scripts.pen_tilt import find_stylus, has_tilt, to_degrees
@@ -161,6 +162,21 @@ class TestPenTilt(unittest.TestCase):
                 (root / node / "device/capabilities/abs").write_text(bits + "\n")
             self.assertEqual(find_stylus(root), Path("/dev/input/event30"))
             self.assertIsNone(find_stylus(root / "missing"))
+
+
+class TestAgentHubProviders(unittest.TestCase):
+    def test_reads_the_one_provider(self) -> None:
+        # Review bug 2: `x or {}.get(p)` returned the whole providers map.
+        cache = {
+            "providers": {"claude": {"currentModel": "Claude Opus 5.5"}, "codex": {"currentModel": "GPT-6 Luna"}},
+            "quotaStatus": {"claude": {"state": "error", "message": "Quota read failed"}},
+        }
+        claude = provider_overview(cache, "claude", "Claude", {}, NOW)
+        self.assertEqual(claude["model"], "Claude Opus 5.5")
+        self.assertEqual((claude["state"], claude["message"]), ("error", "Quota read failed"))
+        codex = provider_overview(cache, "codex", "Codex", {}, NOW)
+        self.assertEqual((codex["model"], codex["state"]), ("GPT-6 Luna", "ok"))
+        self.assertEqual(provider_overview({"providers": None}, "claude", "Claude", {}, NOW)["model"], "Claude")
 
 if __name__ == "__main__":
     unittest.main()

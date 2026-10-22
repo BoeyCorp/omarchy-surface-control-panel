@@ -187,6 +187,20 @@ class TestPluginStructure(unittest.TestCase):
                 f"Unclosed braces in {rel_path} (unclosed count: {depth})",
             )
 
+    def test_event_text_is_plain(self) -> None:
+        """Event titles, locations and organizers come from invites: a Text
+        that shows them must set Text.PlainText, or markup in an invite
+        renders (and can load a remote image)."""
+        event_text = re.compile(r"^\s*text:.*(\.title|root\.location|root\.organizer)\b")
+        for rel in ("ui/components/AgendaItemCard.qml", "ui/components/EventDetailPopup.qml",
+                    "ui/views/CalendarFullView.qml"):
+            with open(os.path.join(PROJECT_ROOT, rel), "r", encoding="utf-8") as f:
+                lines = f.readlines()
+            for i, line in enumerate(lines):
+                if event_text.search(line):
+                    window = "".join(lines[i:i + 4])
+                    self.assertIn("textFormat:", window, f"{rel}:{i + 1} shows event data without textFormat")
+
     def test_qml_valid_imports(self) -> None:
         """Validate all .qml files under ui/ and services/ have valid import targets."""
         qml_files = self._collect_qml_files()

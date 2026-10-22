@@ -16,16 +16,24 @@ import "../../model/SurfaceModel.js" as SurfaceModel
 ColumnLayout {
   id: root
 
+  // The SurfaceService: its pen feel values (the Scratchpad curves) set the
+  // pressure and tilt curves. Without it, the defaults apply.
+  property var svc: null
+  // The Scratchpad page shows the curve sliders next to the pad, so the
+  // pad hides its Soft/Normal/Firm and tilt chips (curveChips: false).
+  property bool curveChips: true
   property color inkColor: Color.accent
   property int strokeWidth: 6
-  property real firmness: 1.0
+  readonly property real firmness: svc ? svc.penFirmness : 1.0
+  readonly property real minWidth: svc ? svc.penMinWidth : 0.25
+  readonly property real tiltFullAngle: svc ? svc.penTiltFullAngle : 60
   property real lastPressure: 0
   // Tilt in degrees on each axis (0 = upright), from scripts/pen_tilt.py.
   property real tiltX: 0
   property real tiltY: 0
   readonly property real tiltAngle: SurfaceModel.tiltAngle(tiltX, tiltY)
   // How much a lean widens the line: 0 = off, 1 = shade, 2 = broad.
-  property real tiltShade: 1
+  readonly property real tiltShade: svc ? svc.penTiltShade : 1
   // "" when tilt works, else "no-access" or "no-device" (from the script).
   property string tiltError: ""
   readonly property string scriptDir: decodeURIComponent(String(Qt.resolvedUrl("../../scripts")).replace(/^file:\/\//, ""))
@@ -48,15 +56,17 @@ ColumnLayout {
     }
 
     ChoiceChips {
+      visible: root.curveChips && !!root.svc
       options: [{ value: "0.6", label: "Soft" }, { value: "1", label: "Normal" }, { value: "1.8", label: "Firm" }]
       value: String(root.firmness)
-      onChosen: function(v) { root.firmness = Number(v) }
+      onChosen: function(v) { root.svc.setPenFeel("firmness", Number(v)) }
     }
 
     ChoiceChips {
+      visible: root.curveChips && !!root.svc
       options: [{ value: "0", label: "Tilt off" }, { value: "1", label: "Shade" }, { value: "2", label: "Broad" }]
       value: String(root.tiltShade)
-      onChosen: function(v) { root.tiltShade = Number(v) }
+      onChosen: function(v) { root.svc.setPenFeel("tiltShade", Number(v)) }
     }
 
     Row {
@@ -114,8 +124,8 @@ ColumnLayout {
 
   // The pen tip's line width: pressure first, then tilt.
   function penWidth(pressure) {
-    return SurfaceModel.tiltWidth(SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness),
-      root.tiltAngle, root.tiltShade)
+    return SurfaceModel.tiltWidth(SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness, root.minWidth),
+      root.tiltAngle, root.tiltShade, root.tiltFullAngle)
   }
 
   // Reads the tilt while the Scratchpad shows. The script stops with the shell.
@@ -123,6 +133,9 @@ ColumnLayout {
     id: tiltProc
     running: root.visible
     command: ["python3", root.scriptDir + "/pen_tilt.py"]
+    // The script waits for the stylus itself; if it still stops, start it
+    // again after a pause while the Scratchpad shows.
+    onExited: if (root.visible) tiltRestart.restart()
     stdout: SplitParser {
       onRead: function(line) {
         var msg
@@ -136,6 +149,14 @@ ColumnLayout {
         root.tiltY = Number(msg.y) || 0
       }
     }
+  }
+
+  Timer {
+    id: tiltRestart
+    interval: 3000
+    // A new binding (not `running = true`) starts the script and keeps it
+    // tied to the page: it still stops when the Scratchpad hides.
+    onTriggered: if (!tiltProc.running) tiltProc.running = Qt.binding(function() { return root.visible })
   }
 
   function save() {
@@ -192,7 +213,7 @@ ColumnLayout {
       // `pen` is true for the pen tip: only the pen tip uses tilt.
       function begin(pos, pressure, erase, pen) {
         var w = erase ? root.strokeWidth * 4
-          : pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness)
+          : pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness, root.minWidth)
         current = { color: String(root.inkColor), erase: erase, pen: !!pen, points: [{ x: pos.x, y: pos.y, w: w }] }
         strokes.push(current)
         // A dot, so a tap still leaves a mark.
@@ -204,7 +225,7 @@ ColumnLayout {
         if (!current) return
         var last = current.points[current.points.length - 1]
         var w = current.erase ? root.strokeWidth * 4
-          : current.pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness)
+          : current.pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness, root.minWidth)
         current.points.push({ x: pos.x, y: pos.y, w: w })
         pending.push({ color: current.color, erase: current.erase, from: last, to: { x: pos.x, y: pos.y }, w: (last.w + w) / 2 })
         requestPaint()

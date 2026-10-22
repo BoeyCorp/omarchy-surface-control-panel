@@ -546,6 +546,7 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: String(ev.title || "Untitled Event")
+                  textFormat: Text.PlainText
                   color: root.fg
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
@@ -753,6 +754,7 @@ Item {
                       anchors.rightMargin: Style.space(8)
                       verticalAlignment: Text.AlignVCenter
                       text: String(parent.modelData.title || "")
+                      textFormat: Text.PlainText
                       color: Color.background
                       font.family: Style.font.family
                       font.pixelSize: Style.font.caption
@@ -899,6 +901,7 @@ Item {
                         Text {
                           Layout.fillWidth: true
                           text: String(block.ev.title || "Untitled Event")
+                          textFormat: Text.PlainText
                           color: Color.background
                           font.family: Style.font.family
                           font.pixelSize: Style.font.body

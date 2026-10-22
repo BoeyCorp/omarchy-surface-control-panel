@@ -25,7 +25,8 @@
       "targetWorkspace": 10,
       "m365IcsUrl": "",
       "refreshMinutes": 2,
-      "lowBattery": 20
+      "lowBattery": 20,
+      "meetingAlertMinutes": 2
     },
     "schema": [
       {
@@ -49,6 +50,15 @@
         "label": "Calendar sync interval (minutes)",
         "min": 1,
         "max": 60,
+        "step": 1,
+        "defaultValue": 2
+      },
+      {
+        "key": "meetingAlertMinutes",
+        "type": "integer",
+        "label": "Meeting alert (minutes before, 0 = off)",
+        "min": 0,
+        "max": 30,
         "step": 1,
         "defaultValue": 2
       },

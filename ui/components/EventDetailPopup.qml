@@ -139,6 +139,7 @@ Item {
         Text {
           Layout.fillWidth: true
           text: String((root.ev && root.ev.title) || "Untitled Event")
+          textFormat: Text.PlainText
           color: Color.foreground
           font.family: Style.font.family
           font.pixelSize: Style.font.heading + 4

@@ -157,6 +157,45 @@ function isTeamsUrl(url) {
 
 // Finds the next active or upcoming event within the next 36 hours.
 // Cancelled and free events do not count.
+// The key that marks one occurrence of an event as alerted.
+function alertKey(ev) {
+  return String((ev && ev.id) || "") + "|" + String((ev && ev.startMs) || 0)
+}
+
+// Meetings to alert now: events that start within `leadMinutes` (or that
+// started less than a minute ago, after a sleep), not yet in `alerted`
+// (an object of alertKey -> true). All-day, cancelled, free and declined
+// events do not alert. leadMinutes 0 turns alerts off.
+function meetingAlertsDue(events, nowMs, leadMinutes, alerted) {
+  var lead = Math.max(0, Number(leadMinutes) || 0) * 60000
+  var now = Number(nowMs) || Date.now()
+  var done = alerted || ({})
+  var out = []
+  if (lead <= 0 || !Array.isArray(events)) return out
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i]
+    if (!ev || ev.isAllDay === true || ev.isCancelled === true) continue
+    if (String(ev.status || "").toUpperCase() === "FREE") continue
+    if (String(ev.response || "").toLowerCase() === "declined") continue
+    var until = (Number(ev.startMs) || 0) - now
+    if (until > lead || until < -60000) continue
+    if (done[alertKey(ev)]) continue
+    out.push(ev)
+  }
+  return out
+}
+
+// The text of a meeting alert: {title, body}, for example
+// {title: "Standup", body: "Starts in 2 min • 9:00 AM • Room 4"}.
+function meetingAlertText(ev, nowMs) {
+  var mins = Math.round(((Number(ev.startMs) || 0) - (Number(nowMs) || Date.now())) / 60000)
+  var when = mins > 0 ? "Starts in " + mins + " min" : "Starting now"
+  var parts = [when]
+  if (ev.startText) parts.push(String(ev.startText))
+  if (ev.location) parts.push(String(ev.location))
+  return { title: String(ev.title || "Meeting"), body: parts.join(" \u2022 ") }
+}
+
 function pickNextUpEvent(events, nowMs) {
   var now = Number(nowMs) || Date.now()
   if (!Array.isArray(events) || events.length === 0) return null

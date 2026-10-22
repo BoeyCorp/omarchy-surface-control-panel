@@ -596,12 +596,14 @@ function updatedText(updatedMs, nowMs) {
 
 // Pen pressure curve for the scratchpad. `pressure` is 0..1, `firmness`
 // is 0.5 (soft: light pressure draws thick) .. 2.0 (firm). The width stays
-// between 25% and 100% of `baseWidth`, so a light stroke is still visible.
-function pressureWidth(baseWidth, pressure, firmness) {
+// between `minRatio` (default 25%) and 100% of `baseWidth`, so a light
+// stroke is still visible.
+function pressureWidth(baseWidth, pressure, firmness, minRatio) {
   var p = Math.max(0, Math.min(1, Number(pressure)))
   var k = Math.max(0.25, Math.min(4, Number(firmness) || 1))
+  var lo = minRatio === undefined ? 0.25 : Math.max(0.05, Math.min(1, Number(minRatio) || 0.25))
   var curved = Math.pow(p, k)
-  return Number(baseWidth) * (0.25 + 0.75 * curved)
+  return Number(baseWidth) * (lo + (1 - lo) * curved)
 }
 
 // How far the pen leans from upright, in degrees (0 = upright), from the
@@ -613,10 +615,11 @@ function tiltAngle(tiltX, tiltY) {
 }
 
 // The line width with tilt, as a pencil that shades on its side: upright
-// keeps `width`; at 60 degrees or more the line is `1 + shade` times as
-// wide. `shade` 0 turns tilt off.
-function tiltWidth(width, tiltDeg, shade) {
-  var t = Math.max(0, Math.min(1, (Number(tiltDeg) || 0) / 60))
+// keeps `width`; at `fullAngle` degrees (default 60) or more the line is
+// `1 + shade` times as wide. `shade` 0 turns tilt off.
+function tiltWidth(width, tiltDeg, shade, fullAngle) {
+  var full = Math.max(10, Math.min(90, Number(fullAngle) || 60))
+  var t = Math.max(0, Math.min(1, (Number(tiltDeg) || 0) / full))
   var s = Math.max(0, Number(shade) || 0)
   return Number(width) * (1 + s * t * t)
 }

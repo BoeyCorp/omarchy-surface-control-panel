@@ -71,6 +71,52 @@ Item {
   }
 
   // A scrollable column for one side of a page.
+  // A curve for the Scratchpad page: y = curve(x) for x in 0..1 (y in
+  // 0..1), and a marker at the pen's current value (`marker` < 0 hides it).
+  component CurveGraph: Canvas {
+    id: graph
+    property var curve: function(x) { return x }
+    property real marker: -1
+    property color tint: Color.accent
+    // Any change here draws the curve again.
+    property var inputs: []
+    Layout.fillWidth: true
+    Layout.preferredHeight: Style.space(150)
+    onInputsChanged: requestPaint()
+    onMarkerChanged: requestPaint()
+    onWidthChanged: requestPaint()
+    onPaint: {
+      var ctx = getContext("2d")
+      var w = width, h = height, pad = 4
+      ctx.clearRect(0, 0, w, h)
+      ctx.strokeStyle = String(Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12))
+      ctx.lineWidth = 1
+      for (var g = 0; g <= 4; g++) {
+        var gy = pad + (h - 2 * pad) * g / 4
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke()
+      }
+      ctx.strokeStyle = String(graph.tint)
+      ctx.lineWidth = 2.5
+      ctx.beginPath()
+      for (var i = 0; i <= 64; i++) {
+        var x = i / 64
+        var y = Math.max(0, Math.min(1, graph.curve(x)))
+        var px = x * w, py = h - pad - y * (h - 2 * pad)
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+      }
+      ctx.stroke()
+      if (graph.marker >= 0) {
+        var mx = Math.min(1, graph.marker)
+        var my = h - pad - Math.max(0, Math.min(1, graph.curve(mx))) * (h - 2 * pad)
+        ctx.strokeStyle = String(Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4))
+        ctx.lineWidth = 1
+        ctx.beginPath(); ctx.moveTo(mx * w, 0); ctx.lineTo(mx * w, h); ctx.stroke()
+        ctx.fillStyle = String(graph.tint)
+        ctx.beginPath(); ctx.arc(mx * w, my, 6, 0, 2 * Math.PI); ctx.fill()
+      }
+    }
+  }
+
   component PageColumn: Flickable {
     default property alias content: col.data
     Layout.fillWidth: true
@@ -866,14 +912,151 @@ Item {
             text: "60 Hz uses less battery. The change lasts until Hyprland reloads its config."
           }
         }
+
+        StudioCard {
+          Layout.fillWidth: true
+          title: "SCREEN ROTATION (" + (root.svc ? root.svc.displayMonitor : "") + ")"
+          ChoiceChips {
+            Layout.fillWidth: true
+            enabled: !!(root.svc && !root.svc.displayBusy)
+            options: [
+              { value: "0", label: "Normal" }, { value: "1", label: "90\u00b0" },
+              { value: "2", label: "180\u00b0" }, { value: "3", label: "270\u00b0" }
+            ]
+            value: root.svc ? String(root.svc.rotationValue) : "0"
+            onChosen: function(v) { root.svc.setRotation(Number(v)) }
+          }
+          Message {
+            visible: !!(root.svc && root.svc.rotationError !== "")
+            text: root.svc ? root.svc.rotationError : ""
+            color: root.urgent
+          }
+          Message {
+            text: "The pen and touch input turn with the screen. The rotation stays locked: the panel applies it again after a Hyprland reload."
+          }
+        }
       }
     }
 
     // ======================================================= SCRATCHPAD
-    InkPad {
+    // The drawing pad, with the pressure and tilt curves on the left: draw,
+    // and the markers show the pen's values.
+    RowLayout {
       visible: root.page === "scratchpad"
       Layout.fillWidth: true
       Layout.fillHeight: true
+      spacing: Style.space(14)
+
+      // A fixed width: with fillWidth, the layout gave the column 0 px,
+      // because the pad's wide toolbar asks for all the space.
+      PageColumn {
+        Layout.fillWidth: false
+        Layout.preferredWidth: Style.space(420)
+        Layout.minimumWidth: Style.space(360)
+
+        StudioCard {
+          Layout.fillWidth: true
+          title: "PRESSURE CURVE"
+          trailing: Math.round(testPad.lastPressure * 100) + "% now"
+          CurveGraph {
+            curve: function(x) { return Model.pressureWidth(1, x, root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.25) }
+            inputs: [root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.25]
+            marker: testPad.lastPressure > 0 ? testPad.lastPressure : -1
+          }
+          Message { text: "Across: how hard you press. Up: the line width." }
+          TouchSlider {
+            Layout.fillWidth: true
+            label: "Firmness"
+            minimumValue: 40
+            maximumValue: 250
+            value: root.svc ? Math.round(root.svc.penFirmness * 100) : 100
+            valueText: !root.svc ? "" : root.svc.penFirmness < 0.85 ? "Soft" : root.svc.penFirmness > 1.25 ? "Firm" : "Normal"
+            onValueMoved: function(v) { root.svc.setPenFeel("firmness", v / 100) }
+          }
+          TouchSlider {
+            Layout.fillWidth: true
+            label: "Lightest line"
+            minimumValue: 10
+            maximumValue: 60
+            value: root.svc ? Math.round(root.svc.penMinWidth * 100) : 25
+            valueText: value + "% of the width"
+            onValueMoved: function(v) { root.svc.setPenFeel("minWidth", v / 100) }
+          }
+        }
+
+        StudioCard {
+          Layout.fillWidth: true
+          title: "TILT CURVE"
+          trailing: Math.round(testPad.tiltAngle) + "\u00b0 now"
+          CurveGraph {
+            tint: ThemeColors.cyan
+            // Up: the width with the lean, from 1x (bottom) to 4x (top).
+            curve: function(x) {
+              return (Model.tiltWidth(1, x * 90, root.svc ? root.svc.penTiltShade : 1, root.svc ? root.svc.penTiltFullAngle : 60) - 1) / 3
+            }
+            inputs: [root.svc ? root.svc.penTiltShade : 1, root.svc ? root.svc.penTiltFullAngle : 60]
+            marker: testPad.tiltError === "" ? testPad.tiltAngle / 90 : -1
+          }
+          Message {
+            text: testPad.tiltError === ""
+              ? "Across: the lean, 0\u00b0 to 90\u00b0. Up: how much wider the line gets (to 4\u00d7)."
+              : "Tilt is not available: " + testPad.tiltError + "."
+          }
+          TouchSlider {
+            Layout.fillWidth: true
+            label: "Shading"
+            minimumValue: 0
+            maximumValue: 300
+            accentRole: "green"
+            value: root.svc ? Math.round(root.svc.penTiltShade * 100) : 100
+            valueText: value === 0 ? "Off" : "up to " + ((value + 100) / 100).toFixed(1) + "\u00d7"
+            onValueMoved: function(v) { root.svc.setPenFeel("tiltShade", v / 100) }
+          }
+          TouchSlider {
+            Layout.fillWidth: true
+            label: "Full shade at"
+            minimumValue: 20
+            maximumValue: 80
+            accentRole: "green"
+            value: root.svc ? Math.round(root.svc.penTiltFullAngle) : 60
+            valueText: value + "\u00b0 lean"
+            onValueMoved: function(v) { root.svc.setPenFeel("tiltFullAngle", v) }
+          }
+          RowLayout {
+            Layout.fillWidth: true
+            Message {
+              Layout.fillWidth: true
+              text: "The values change the panel's Scratchpad only. Hyprland has no pressure curve for other apps."
+            }
+            Rectangle {
+              Layout.preferredWidth: resetText.implicitWidth + Style.space(24)
+              Layout.preferredHeight: Style.space(40)
+              radius: Style.space(8)
+              color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, resetArea.pressed ? 0.16 : 0.06)
+              border.width: 1
+              border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.2)
+              Text {
+                id: resetText
+                anchors.centerIn: parent
+                text: "Reset"
+                color: root.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: true
+              }
+              MouseArea { id: resetArea; anchors.fill: parent; onClicked: root.svc.resetPenFeel() }
+            }
+          }
+        }
+      }
+
+      InkPad {
+        id: testPad
+        svc: root.svc
+        curveChips: false
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+      }
     }
   }
 }

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Read or change the refresh rate of one monitor (Studio tab, Device page).
+"""Read or change the refresh rate or the rotation of one monitor (Studio
+tab, Device page).
 
-    display_mode.py list eDP-1        -> JSON: size, refresh, availableModes
+    display_mode.py list eDP-1        -> JSON: size, refresh, transform, availableModes
     display_mode.py set eDP-1 60.00   -> keep size, position, scale; set Hz
+    display_mode.py rotate eDP-1 1    -> rotate: 0 = normal, 1 = 90°, 2 = 180°,
+                                         3 = 270°; the pen and touch input turn too
 
 The change uses `hyprctl eval hl.monitor({...})` and lasts until Hyprland
 loads monitors.lua again (a config reload or a new session).
@@ -30,6 +33,7 @@ def describe(monitor: dict[str, Any]) -> dict[str, Any]:
         "width": monitor.get("width", 0),
         "height": monitor.get("height", 0),
         "refresh": round(float(monitor.get("refreshRate", 0)), 2),
+        "transform": int(monitor.get("transform", 0) or 0),
         "availableModes": monitor.get("availableModes", []),
     }
 
@@ -38,9 +42,11 @@ def lua_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def monitor_rule(monitor: dict[str, Any], hz: str) -> str:
-    """The hl.monitor() call that keeps everything but the refresh rate."""
+def monitor_rule(monitor: dict[str, Any], hz: str | float, transform: int | None = None) -> str:
+    """The hl.monitor() call that keeps everything but the refresh rate (and
+    the transform, if one is given)."""
     rate = f"{float(hz):.2f}"
+    turn = int(monitor.get("transform", 0) or 0) if transform is None else transform
     parts = [
         f"output = {lua_string(str(monitor['name']))}",
         f"mode = {lua_string(f'{monitor['width']}x{monitor['height']}@{rate}')}",
@@ -48,13 +54,30 @@ def monitor_rule(monitor: dict[str, Any], hz: str) -> str:
         f"scale = {float(monitor.get('scale', 1)):g}",
         f"vrr = {1 if monitor.get('vrr') else 0}",
     ]
-    if int(monitor.get("transform", 0) or 0):
-        parts.append(f"transform = {int(monitor['transform'])}")
+    # Always set the transform: without it, hl.monitor() keeps the old one,
+    # so a rotated screen would not turn back to normal.
+    parts.append(f"transform = {turn}")
     return "hl.monitor({ " + ", ".join(parts) + " })"
 
 
+def input_rule(transform: int) -> str:
+    """The pen (tablet) and touch input turn with the screen. Hyprland turns
+    their input with these settings, not with the monitor's transform."""
+    return ("hl.config({ input = { tablet = { transform = %d }, touchdevice = { transform = %d } } })"
+            % (transform, transform))
+
+
+def rotate(monitor: dict[str, Any], transform: int) -> dict[str, Any]:
+    results = [
+        hyprctl("eval", monitor_rule(monitor, monitor.get("refreshRate", 60), transform)).strip(),
+        hyprctl("eval", input_rule(transform)).strip(),
+    ]
+    ok = all(r == "ok" for r in results)
+    return {"ok": ok, "transform": transform, "result": "; ".join(results)}
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] not in ("list", "set") or (argv[0] == "set" and len(argv) < 3):
+    if len(argv) < 2 or argv[0] not in ("list", "set", "rotate") or (argv[0] in ("set", "rotate") and len(argv) < 3):
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -73,6 +96,13 @@ def main(argv: list[str]) -> int:
     if argv[0] == "list":
         print(json.dumps(describe(monitor)))
         return 0
+    if argv[0] == "rotate":
+        if argv[2] not in ("0", "1", "2", "3"):
+            print(json.dumps({"error": f"{argv[2]} is not a rotation (0-3)"}))
+            return 1
+        out = rotate(monitor, int(argv[2]))
+        print(json.dumps(out))
+        return 0 if out["ok"] else 1
     wanted = f"{monitor['width']}x{monitor['height']}@{float(argv[2]):.2f}Hz"
     if wanted not in monitor.get("availableModes", []):
         print(json.dumps({"error": f"{wanted} is not an available mode"}))

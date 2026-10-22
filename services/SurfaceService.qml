@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import Quickshell.Bluetooth
 import Quickshell.Services.UPower
 import "../model/SurfaceModel.js" as Model
@@ -394,5 +395,122 @@ Item {
       displayProc.command = ["python3", root.scriptDir + "/display_mode.py", "list", root.displayMonitor]
       displayProc.running = true
     }
+  }
+
+  // ------------------------------------------------ pen feel (calibration)
+  // How the panel's Scratchpad turns pressure and tilt into a line width
+  // (SurfaceModel.pressureWidth and tiltWidth). The Scratchpad curves set them;
+  // pen-feel.json keeps them. They change only the panel's own drawing:
+  // Hyprland has no pressure curve for other apps.
+  property real penFirmness: 1.0       // 0.4 (soft) .. 2.5 (firm)
+  property real penMinWidth: 0.25      // the lightest line, 0.1 .. 0.6 of the width
+  property real penTiltShade: 1.0      // 0 = tilt off .. 3
+  property real penTiltFullAngle: 60   // degrees of lean for the full shade
+
+  function setPenFeel(key, value) {
+    var v = Number(value)
+    if (key === "firmness") root.penFirmness = Math.max(0.4, Math.min(2.5, v))
+    else if (key === "minWidth") root.penMinWidth = Math.max(0.1, Math.min(0.6, v))
+    else if (key === "tiltShade") root.penTiltShade = Math.max(0, Math.min(3, v))
+    else if (key === "tiltFullAngle") root.penTiltFullAngle = Math.max(20, Math.min(80, v))
+    else return
+    penFeelSave.restart()
+  }
+
+  function resetPenFeel() {
+    root.penFirmness = 1.0
+    root.penMinWidth = 0.25
+    root.penTiltShade = 1.0
+    root.penTiltFullAngle = 60
+    penFeelSave.restart()
+  }
+
+  // A slider sends many values: write the file once it stops.
+  Timer {
+    id: penFeelSave
+    interval: 600
+    onTriggered: penFeelFile.setText(JSON.stringify({
+      firmness: root.penFirmness, minWidth: root.penMinWidth,
+      tiltShade: root.penTiltShade, tiltFullAngle: root.penTiltFullAngle
+    }, null, 2) + "\n")
+  }
+
+  FileView {
+    id: penFeelFile
+    path: Quickshell.env("HOME") + "/.config/omarchy/surface-panel/pen-feel.json"
+    printErrors: false
+    atomicWrites: true
+    onLoaded: {
+      var d = {}
+      try { d = JSON.parse(text()) || {} } catch (e) {}
+      if (d.firmness !== undefined) root.penFirmness = Math.max(0.4, Math.min(2.5, Number(d.firmness) || 1))
+      if (d.minWidth !== undefined) root.penMinWidth = Math.max(0.1, Math.min(0.6, Number(d.minWidth) || 0.25))
+      if (d.tiltShade !== undefined) root.penTiltShade = Math.max(0, Math.min(3, Number(d.tiltShade) || 0))
+      if (d.tiltFullAngle !== undefined) root.penTiltFullAngle = Math.max(20, Math.min(80, Number(d.tiltFullAngle) || 60))
+    }
+  }
+
+  // ------------------------------------------------ rotation lock
+  // The screen rotation (0 = normal, 1 = 90°, 2 = 180°, 3 = 270°). The pen
+  // and touch input turn with it. The chosen rotation is kept in
+  // display.json: the panel applies it again when Hyprland reloads its
+  // config (which sets the monitor back to normal) and when the shell starts.
+  readonly property int rotationValue: displayInfo && displayInfo.transform !== undefined ? Number(displayInfo.transform) : 0
+  property int lockedRotation: 0
+  property string rotationError: ""
+
+  function setRotation(n) {
+    var t = Number(n)
+    if (root.displayBusy || !(t >= 0 && t <= 3)) return
+    root.lockedRotation = t
+    rotationFile.setText(JSON.stringify({ rotation: t }) + "\n")
+    root.applyRotation()
+  }
+
+  function applyRotation() {
+    if (rotateProc.running) return
+    root.displayBusy = true
+    rotateProc.command = ["python3", root.scriptDir + "/display_mode.py", "rotate", root.displayMonitor, String(root.lockedRotation)]
+    rotateProc.running = true
+  }
+
+  Process {
+    id: rotateProc
+    stdout: StdioCollector { id: rotateOut }
+    onExited: function(code) {
+      var msg = {}
+      try { msg = JSON.parse(rotateOut.text) } catch (e) {}
+      root.rotationError = code === 0 ? "" : String(msg.error || msg.result || "The rotation failed.")
+      displayProc.command = ["python3", root.scriptDir + "/display_mode.py", "list", root.displayMonitor]
+      displayProc.running = true
+    }
+  }
+
+  FileView {
+    id: rotationFile
+    path: Quickshell.env("HOME") + "/.config/omarchy/surface-panel/display.json"
+    printErrors: false
+    atomicWrites: true
+    onLoaded: {
+      var t = 0
+      try { t = Number(JSON.parse(text()).rotation) || 0 } catch (e) {}
+      root.lockedRotation = Math.max(0, Math.min(3, t))
+      if (root.lockedRotation !== 0) root.applyRotation()
+    }
+  }
+
+  // A config reload sets the monitor and the input back to monitors.lua and
+  // surface.lua: turn them again, after Hyprland has applied the config.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event.name === "configreloaded" && root.lockedRotation !== 0) rotateAgain.restart()
+    }
+  }
+
+  Timer {
+    id: rotateAgain
+    interval: 600
+    onTriggered: root.applyRotation()
   }
 }

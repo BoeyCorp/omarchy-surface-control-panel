@@ -11,6 +11,8 @@ Rectangle {
 
   property var systemService: null
   property var surfaceService: null
+  // The panel's workspace (the targetWorkspace setting).
+  property int targetWorkspace: 10
   signal closeAppRequested()
   signal closeOverlayRequested()
   signal focusWorkspaceRequested()
@@ -26,7 +28,7 @@ Rectangle {
 
   function focusSurfaceWorkspace() {
     root.focusWorkspaceRequested()
-    switchWorkspaceDirect(10)
+    switchWorkspaceDirect(root.targetWorkspace)
   }
 
   property string timeText: Qt.formatDateTime(new Date(), "h:mm AP")
@@ -60,7 +62,7 @@ Rectangle {
     anchors.rightMargin: Style.space(16)
     spacing: Style.space(10)
 
-    // Clock - clickable to trigger quick Focus WS 10
+    // Clock - tap to show the panel's workspace
     Rectangle {
       height: Style.space(36)
       width: clockText.implicitWidth + Style.space(12)
@@ -84,7 +86,7 @@ Rectangle {
       }
     }
 
-    // Date & ISO Week Pill - clickable to trigger quick Focus WS 10
+    // Date & ISO Week Pill - tap to show the panel's workspace
     Rectangle {
       height: Style.space(32)
       width: dateLbl.implicitWidth + Style.space(20)
@@ -111,28 +113,27 @@ Rectangle {
       }
     }
 
-    // Cross-Monitor Workspace Strip (Ultrawide 1-6 + Surface S9/S10)
+    // Cross-Monitor Workspace Strip (Ultrawide 1-6 + Surface S9 and the
+    // panel's workspace)
     Row {
       spacing: Style.space(5)
 
       Repeater {
-        model: [
-          { ws: 1, label: "1", surface: false },
-          { ws: 2, label: "2", surface: false },
-          { ws: 3, label: "3", surface: false },
-          { ws: 4, label: "4", surface: false },
-          { ws: 5, label: "5", surface: false },
-          { ws: 6, label: "6", surface: false },
-          { ws: 9, label: "S9", surface: true },
-          { ws: 10, label: "S10", surface: true }
-        ]
+        model: {
+          var list = []
+          for (var n = 1; n <= 6; n++) list.push({ ws: n, label: String(n), surface: false })
+          if (root.targetWorkspace !== 9) list.push({ ws: 9, label: "S9", surface: true })
+          if (root.targetWorkspace > 6)
+            list.push({ ws: root.targetWorkspace, label: "S" + root.targetWorkspace, surface: true })
+          return list
+        }
         delegate: Rectangle {
           id: wsBtn
           width: Style.space(38)
           height: Style.space(34)
           radius: Style.space(6)
           readonly property bool isCurrent: modelData.surface
-            ? ((root.systemService ? root.systemService.activeWorkspaceSurface : 10) === modelData.ws)
+            ? ((root.systemService ? root.systemService.activeWorkspaceSurface : root.targetWorkspace) === modelData.ws)
             : ((root.systemService ? root.systemService.activeWorkspaceUltrawide : 1) === modelData.ws)
 
           color: wsTouch.pressed

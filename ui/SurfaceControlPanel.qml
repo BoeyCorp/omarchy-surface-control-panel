@@ -45,6 +45,9 @@ Item {
     if (settings.refreshMinutes !== undefined) {
       calService.refreshMinutes = Math.max(1, Number(settings.refreshMinutes) || 2)
     }
+    if (settings.meetingAlertMinutes !== undefined) {
+      calService.alertLeadMinutes = Math.max(0, Math.min(30, Number(settings.meetingAlertMinutes) || 0))
+    }
     if (settings.lowBattery !== undefined) {
       surfService.lowBattery = Math.max(5, Number(settings.lowBattery) || 20)
     }
@@ -94,9 +97,23 @@ Item {
 
   // Polls in the services run only while the window is open.
   readonly property bool panelVisible: appWindow.visible
+  // The window is open and its workspace shows on a monitor. The window
+  // stays open on its workspace, so `visible` alone is nearly always true.
+  readonly property bool panelShown: {
+    if (!appWindow.visible) return false
+    var list = Hyprland.workspaces.values
+    for (var i = 0; i < list.length; i++)
+      if (list[i] && list[i].id === root.targetWorkspace) return list[i].active
+    return false
+  }
 
   M365CalendarService {
     id: calService
+    active: root.panelShown
+    onCalendarRequested: {
+      root.activeTab = "calendar"
+      root.launch()
+    }
   }
 
   SystemActionService {
@@ -162,6 +179,36 @@ Item {
     }
   }
 
+  function reloadDeck() {
+    deckLoader.fallback = false
+    deckLoader.command = ["sh", "-c", "if [ -f \"$1\" ]; then cat \"$1\"; else cat \"$2\"; fi",
+      "deck-load", root.userDeckPath, root.defaultDeckPath]
+    if (!deckLoader.running) deckLoader.running = true
+  }
+
+  // The deck editor's result: show it now, and write deck.json (the first
+  // save copies the default deck there, with the change).
+  function saveDeck(deck) {
+    if (!deck || !Array.isArray(deck.tiles)) return
+    root.deckData = deck
+    userDeckFile.setText(JSON.stringify(deck, null, 2) + "\n")
+  }
+
+  // Writes deck.json for the editor, and loads it again when it changes on
+  // disk (an edit by hand takes effect without a shell restart).
+  FileView {
+    id: userDeckFile
+    path: root.userDeckPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onFileChanged: root.reloadDeck()
+    onSaveFailed: function(error) {
+      Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "Deck not saved",
+        "Could not write " + root.userDeckPath])
+    }
+  }
+
   IpcHandler {
     target: "boeycorp.surface-panel"
     function launch() { root.launch() }
@@ -220,15 +267,18 @@ Item {
       surfaceService: surfService
       agentService: agentBridge
       deckData: root.deckData
+      targetWorkspace: root.targetWorkspace
       // The tab lives here only: ShellContent asks for changes and never
       // writes its own copy, so this binding (and IPC openTab) keeps working.
       activeTab: root.activeTab
       onTabRequested: function(tabId) { root.activeTab = tabId }
+      onDeckEdited: function(deck) { root.saveDeck(deck) }
       onCloseAppRequested: root.closeApp()
     }
   }
 
   Component.onCompleted: {
+    Quickshell.execDetached(["mkdir", "-p", Quickshell.env("HOME") + "/.config/omarchy/surface-panel"])
     deckLoader.running = true
   }
 }

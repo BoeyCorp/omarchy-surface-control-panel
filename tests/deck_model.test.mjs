@@ -26,3 +26,55 @@ test("the default deck is valid", () => {
   assert.ok(deck.tiles.length > 0)
   for (const t of deck.tiles) assert.ok(t.action || t.command.length > 0, t.label)
 })
+
+// JSON round trip: objects from the VM have other prototypes.
+const plain = (v) => JSON.parse(JSON.stringify(v))
+const deck = () => ({ version: 1, categories: [{ id: "all", label: "All" }, { id: "ws", label: "WS" }],
+  tiles: [
+    { id: "a", label: "A", category: "ws", command: ["a"] },
+    { id: "b", label: "B", category: "other", action: "outlook-show", custom: 1 },
+    { id: "c", label: "C", category: "ws", command: ["c"] },
+  ] })
+
+test("saveTile changes a tile in place and keeps unknown fields", () => {
+  const out = plain(M.saveTile(deck(), { id: "b", label: "B2" }))
+  assert.equal(out.tiles[1].label, "B2")
+  assert.equal(out.tiles[1].custom, 1)
+  assert.equal(out.tiles[1].action, "outlook-show")
+  // A command replaces a built-in action.
+  assert.equal(plain(M.saveTile(deck(), { id: "b", command: ["x"] })).tiles[1].action, undefined)
+})
+
+test("saveTile adds a tile with a new id; the input deck stays the same", () => {
+  const input = deck()
+  const out = plain(M.saveTile(input, { label: "New", command: ["n"] }))
+  assert.equal(out.tiles.length, 4)
+  assert.equal(out.tiles[3].id, "tile-4")
+  assert.equal(input.tiles.length, 3)
+})
+
+test("removeTile and moveTile", () => {
+  assert.deepEqual(plain(M.removeTile(deck(), "b")).tiles.map(t => t.id), ["a", "c"])
+  // In "ws", a and c are neighbours: they swap, b stays in its place.
+  assert.deepEqual(plain(M.moveTile(deck(), "c", -1, "ws")).tiles.map(t => t.id), ["c", "b", "a"])
+  assert.deepEqual(plain(M.moveTile(deck(), "b", 1, "all")).tiles.map(t => t.id), ["a", "c", "b"])
+  assert.deepEqual(plain(M.moveTile(deck(), "a", -1, "all")).tiles.map(t => t.id), ["a", "b", "c"])
+})
+
+test("parseCommand splits like a shell and formatCommand reads back", () => {
+  assert.deepEqual(plain(M.parseCommand(`hyprctl dispatch "hl.dsp.focus({ workspace = \\"1\\" })"`)),
+    ["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "1" })'])
+  assert.deepEqual(plain(M.parseCommand("  a 'b c'  d\\ e ")), ["a", "b c", "d e"])
+  assert.deepEqual(plain(M.parseCommand('a ""')), ["a", ""])
+  assert.equal(M.parseCommand('a "open'), null)
+  assert.deepEqual(plain(M.parseCommand("")), [])
+  for (const argv of [["omarchy-launch-browser", "https://x.y/z?a=1&b=2"], ["sh", "-c", 'echo "$HOME"'], ["a b", "c\\d"]])
+    assert.deepEqual(plain(M.parseCommand(M.formatCommand(argv))), argv)
+})
+
+test("tiles without an id keep the id that the deck view shows", () => {
+  const raw = { tiles: [{ label: "X", command: ["x"] }, { label: "Y", command: ["y"] }] }
+  assert.equal(M.normalizeDeck(raw).tiles[1].id, "tile-1")
+  const out = plain(M.saveTile(raw, { id: "tile-1", label: "Y2" }))
+  assert.deepEqual(out.tiles.map(t => t.label), ["X", "Y2"])
+})

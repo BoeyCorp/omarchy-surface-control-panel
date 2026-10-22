@@ -8,6 +8,19 @@ Item {
 
   property string icsUrl: ""
   property int refreshMinutes: 2
+  // True while the panel is on screen. Hidden, the calendar syncs every 15
+  // minutes (enough for the meeting alerts); shown, every refreshMinutes.
+  property bool active: true
+  readonly property int hiddenRefreshMinutes: 15
+  property double lastSyncMs: 0
+
+  // Meeting alerts: a notification `alertLeadMinutes` before each meeting,
+  // with Join (if it has a meeting link) and Open. 0 turns them off.
+  property int alertLeadMinutes: 2
+  // alertKey -> start time (ms) of each meeting that has had its alert.
+  property var alertedKeys: ({})
+  // Open asks the panel to show the calendar on the day of the event.
+  signal calendarRequested()
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string scriptPath: {
@@ -44,29 +57,25 @@ Item {
     : 0.0
   function refresh() {
     if (syncProc.running) return
-    var cmd = ["python3", root.scriptPath]
-    if (root.icsUrl && root.icsUrl.trim().length > 0) {
-      cmd.push("--ics-url", root.icsUrl.trim())
-    }
-    syncProc.command = cmd
+    syncProc.command = ["python3", root.scriptPath]
     syncProc.running = true
   }
 
-  // A delete that comes while a sync runs waits for it, so a confirmed
-  // delete is never lost.
-  property string pendingDeleteId: ""
+  onActiveChanged: {
+    if (active && Date.now() - root.lastSyncMs > root.refreshMinutes * 60000) root.refresh()
+  }
+
+  // Deletes that come while a sync runs wait for it, in order, so a
+  // confirmed delete is never lost.
+  property var pendingDeleteIds: []
 
   function deleteLocalEvent(eventId) {
     if (!eventId) return
     if (syncProc.running) {
-      root.pendingDeleteId = String(eventId)
+      root.pendingDeleteIds = root.pendingDeleteIds.concat([String(eventId)])
       return
     }
-    var cmd = ["python3", root.scriptPath, "--delete-local-id", String(eventId)]
-    if (root.icsUrl && root.icsUrl.trim().length > 0) {
-      cmd.push("--ics-url", root.icsUrl.trim())
-    }
-    syncProc.command = cmd
+    syncProc.command = ["python3", root.scriptPath, "--delete-local-id", String(eventId)]
     syncProc.running = true
   }
 
@@ -132,6 +141,10 @@ Item {
   Process {
     id: syncProc
     property string stdoutBuffer: ""
+    // The published ICS URL holds a secret token: give it to the script in
+    // the environment, not on the command line, where /proc shows it to
+    // every local user. An empty value lets the script read m365.json.
+    environment: ({ M365_ICS_URL: root.icsUrl.trim() })
 
     stdout: SplitParser {
       splitMarker: ""
@@ -145,9 +158,9 @@ Item {
     }
 
     onExited: function(exitCode) {
-      if (root.pendingDeleteId !== "") {
-        var waiting = root.pendingDeleteId
-        root.pendingDeleteId = ""
+      if (root.pendingDeleteIds.length > 0) {
+        var waiting = root.pendingDeleteIds[0]
+        root.pendingDeleteIds = root.pendingDeleteIds.slice(1)
         Qt.callLater(function() { root.deleteLocalEvent(waiting) })
       }
       var raw = syncProc.stdoutBuffer.trim()
@@ -165,9 +178,8 @@ Item {
         root.outlook = parsed.outlook || ({ running: false, signedIn: false, unread: 0, visible: false, title: "" })
         root.syncState = String(parsed.syncState || "live")
         root.icsConfigured = parsed.icsConfigured === true
-        if (parsed.icsUrl) {
-          root.icsUrl = String(parsed.icsUrl)
-        }
+        root.lastSyncMs = Date.now()
+        root.checkMeetingAlerts()
         if (parsed.todayKey) {
           root.todayKey = String(parsed.todayKey)
         }
@@ -178,9 +190,55 @@ Item {
     }
   }
 
+  function checkMeetingAlerts() {
+    var due = CalendarModel.meetingAlertsDue(root.events, root.nowMs, root.alertLeadMinutes, root.alertedKeys)
+    if (due.length === 0) return
+    var next = ({})
+    // Keep the keys of the last day only.
+    for (var k in root.alertedKeys)
+      if (root.alertedKeys[k] > root.nowMs - 86400000) next[k] = root.alertedKeys[k]
+    for (var i = 0; i < due.length; i++) {
+      next[CalendarModel.alertKey(due[i])] = Number(due[i].startMs) || 0
+      root.sendMeetingAlert(due[i])
+    }
+    root.alertedKeys = next
+  }
+
+  function sendMeetingAlert(ev) {
+    var text = CalendarModel.meetingAlertText(ev, root.nowMs)
+    var link = String(ev.teamsUrl || ev.meetingUrl || "")
+    var cmd = ["notify-send", "-a", "Surface Control Panel", "-u", "critical", "-i", "x-office-calendar"]
+    if (link) cmd.push("-A", "join=Join")
+    cmd.push("-A", "open=Open", "--", text.title, text.body)
+    var proc = alertProc.createObject(root, { eventData: ev, joinUrl: link, command: cmd })
+    proc.running = true
+  }
+
+  // One notify-send for each alert. It waits for the choice, prints the
+  // action name, and then the process object goes away.
+  Component {
+    id: alertProc
+    Process {
+      id: proc
+      property var eventData: null
+      property string joinUrl: ""
+      stdout: StdioCollector { id: choice }
+      onExited: {
+        var action = String(choice.text || "").trim()
+        if (action === "join") {
+          root.joinTeamsMeeting(proc.joinUrl)
+        } else if (action === "open" && proc.eventData) {
+          if (proc.eventData.dateKey) root.selectedDateKey = String(proc.eventData.dateKey)
+          root.calendarRequested()
+        }
+        proc.destroy()
+      }
+    }
+  }
+
   Timer {
     id: pollTimer
-    interval: Math.max(60000, root.refreshMinutes * 60000)
+    interval: Math.max(60000, (root.active ? root.refreshMinutes : Math.max(root.refreshMinutes, root.hiddenRefreshMinutes)) * 60000)
     running: true
     repeat: true
     onTriggered: root.refresh()
@@ -193,6 +251,7 @@ Item {
     repeat: true
     onTriggered: {
       root.nowMs = Date.now()
+      root.checkMeetingAlerts()
       // At midnight, move "today" forward. Keep the selection on today if
       // the user had not picked another date.
       var key = CalendarModel.dateKeyFromDate(new Date(root.nowMs))

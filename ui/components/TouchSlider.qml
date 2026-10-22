@@ -83,28 +83,50 @@ Rectangle {
     }
   }
 
+  // A press alone changes nothing, so a palm or a brushed finger cannot
+  // jump the value (for example the volume to 100%):
+  //  - a drag past a small threshold moves the value by the distance moved,
+  //    from the value at the press;
+  //  - a tap (no drag) sets the value at the tapped point.
   MouseArea {
     anchors.fill: parent
 
-    function updateFromX(mouseX) {
-      var clampedRatio = Math.max(0, Math.min(1, mouseX / Math.max(1, width)))
-      var nextVal = Math.round(root.minimumValue + clampedRatio * (root.maximumValue - root.minimumValue))
+    readonly property real threshold: Style.space(8)
+    property real pressX: 0
+    property int pressValue: 0
+    property bool moved: false
+
+    function setValue(nextVal) {
+      nextVal = Math.max(root.minimumValue, Math.min(root.maximumValue, Math.round(nextVal)))
       if (nextVal !== root.dragValue) {
         root.dragValue = nextVal
         root.valueMoved(nextVal)
       }
     }
 
+    function valueAtX(mouseX) {
+      var clampedRatio = Math.max(0, Math.min(1, mouseX / Math.max(1, width)))
+      return root.minimumValue + clampedRatio * (root.maximumValue - root.minimumValue)
+    }
+
     onPressed: function(mouse) {
-      root.dragging = true
-      updateFromX(mouse.x)
+      pressX = mouse.x
+      pressValue = root.value
+      moved = false
+      root.dragValue = root.value
     }
 
     onPositionChanged: function(mouse) {
-      if (pressed) updateFromX(mouse.x)
+      if (!pressed) return
+      if (!moved && Math.abs(mouse.x - pressX) < threshold) return
+      moved = true
+      root.dragging = true
+      var span = root.maximumValue - root.minimumValue
+      setValue(pressValue + (mouse.x - pressX) / Math.max(1, width) * span)
     }
 
     onReleased: function(mouse) {
+      if (!moved) setValue(valueAtX(mouse.x))
       root.dragging = false
     }
 
