@@ -248,9 +248,9 @@ test("updatedText", () => {
 })
 
 test("pressureWidth keeps a minimum width and follows the firmness curve", () => {
-  assert.equal(Model.pressureWidth(8, 0, 1), 2)
+  assert.equal(Model.pressureWidth(10, 0, 1), 1) // default lightest line: 10%
   assert.equal(Model.pressureWidth(8, 1, 1), 8)
-  assert.equal(Model.pressureWidth(8, 0.5, 1), 5)
+  assert.equal(Model.pressureWidth(10, 0.5, 1), 5.5)
   assert.ok(Model.pressureWidth(8, 0.5, 0.6) > Model.pressureWidth(8, 0.5, 1.8))
   assert.equal(Model.pressureWidth(8, 2, 1), 8)
 })
@@ -338,16 +338,18 @@ test("tiltAngle combines both axes and stays within 90 degrees", () => {
 
 test("tiltWidth widens a tilted line and ignores tilt when shade is 0", () => {
   assert.equal(Model.tiltWidth(8, 0, 2), 8)
-  assert.equal(Model.tiltWidth(8, 60, 2), 24)
+  assert.equal(Model.tiltWidth(8, 40, 2), 8)  // a writing grip: no change (default start 40)
+  assert.equal(Model.tiltWidth(8, 70, 2), 24) // full shade at the default 70
   assert.equal(Model.tiltWidth(8, 85, 2), 24)
-  assert.equal(Model.tiltWidth(8, 30, 2), 12)
-  assert.equal(Model.tiltWidth(8, 60, 0), 8)
+  assert.equal(Model.tiltWidth(8, 55, 2), 16) // half way: smoothstep gives half
+  assert.equal(Model.tiltWidth(8, 70, 0), 8)
 })
 
 test("pressureWidth and tiltWidth take the calibration values", () => {
   assert.equal(Model.pressureWidth(10, 0, 1, 0.5), 5)
   assert.equal(Model.pressureWidth(10, 1, 1, 0.5), 10)
-  assert.equal(Model.pressureWidth(8, 0, 1), 2) // default lightest line: 25%
-  assert.equal(Model.tiltWidth(8, 30, 2, 30), 24) // full shade at 30 degrees
-  assert.equal(Model.tiltWidth(8, 15, 2, 30), 12)
+  assert.equal(Model.pressureWidth(50, 0, 1, 0.02), 1) // the lowest: 2%
+  assert.equal(Model.tiltWidth(8, 30, 2, 30, 0), 24) // start 0, full shade at 30 degrees
+  assert.equal(Model.tiltWidth(8, 15, 2, 30, 0), 16)
+  assert.equal(Model.tiltWidth(8, 45, 2, 60, 50), 8)  // below the start angle
 })

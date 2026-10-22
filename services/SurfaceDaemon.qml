@@ -34,6 +34,21 @@ Item {
   property var dial: null
   // The last `dial-menu` event: {open, selected, mode, modes: [{id, label, icon}]}.
   property var dialMenu: null
+  // Pen tilt: while tiltWanted is true, surfaced sends `tilt` events, and
+  // `tilt` holds the last one: {x, y} in degrees or {error}. tiltWatchError
+  // is set if surfaced refuses `tilt-watch` (a daemon older than 0.2.2).
+  property bool tiltWanted: false
+  property var tilt: null
+  property string tiltWatchError: ""
+
+  onTiltWantedChanged: _syncTilt()
+
+  function _syncTilt() {
+    if (!root.ready) return
+    call("tilt-watch", { on: root.tiltWanted }, function(result, error) {
+      root.tiltWatchError = error || ""
+    })
+  }
 
   property int _nextId: 1
   property var _pending: ({})
@@ -111,6 +126,7 @@ Item {
       else if (msg.event === "devices") root.devices = msg.data || []
       else if (msg.event === "dial") root.dial = msg.data
       else if (msg.event === "dial-menu") root.dialMenu = msg.data
+      else if (msg.event === "tilt") root.tilt = msg.data
       return
     }
     if (!(msg.id in _pending)) return
@@ -132,6 +148,8 @@ Item {
       root.ready = true
       root.lastError = ""
       root.call("subscribe", { overlay: root.overlay }, null)
+      // A new connection starts without the tilt watch: ask again.
+      if (root.tiltWanted) root._syncTilt()
       if (!root.loadState) return
       root.call("get", { path: "" }, function(r, e) { if (!e) root.config = r })
       root.refreshStatus()

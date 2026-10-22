@@ -7,6 +7,7 @@ mod dial;
 mod hypr;
 mod server;
 mod state;
+mod tilt;
 mod watch;
 
 use anyhow::Result;
@@ -62,6 +63,7 @@ async fn run() -> Result<()> {
         devices,
         dial,
         overlays,
+        tilt: tilt::spawn(),
     });
     eprintln!("surfaced {VERSION}: listening on {}", socket_path.display());
 

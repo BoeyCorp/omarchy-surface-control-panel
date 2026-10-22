@@ -17,6 +17,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import hashlib
 import html
@@ -275,9 +276,28 @@ def read_leveldb_strings(ldb_dir: Path) -> str:
     return "\n".join(parts)
 
 
+# The last token read from the LevelDB, with the state of its files. In
+# --serve mode, a sync reads the LevelDB again (about 0.1 s of CPU) only when
+# its files changed or the token is near its expiry time.
+_session_cache: dict[str, Any] = {"key": None, "token": "", "expires": 0}
+
+
+def leveldb_key(ldb_dir: Path) -> tuple:
+    """Names, sizes and change times of the LevelDB files: a new value means
+    that Omaoutlook wrote to its storage."""
+    try:
+        return tuple(sorted((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in os.scandir(ldb_dir)))
+    except OSError:
+        return ()
+
+
 def get_omaoutlook_calendar_session() -> str:
     """Returns active Outlook session bearer from local omaoutlook storage if signed in."""
     ldb_dir = data_dir() / "omaoutlook" / "omaoutlook" / "QtWebEngine" / "outlook" / "Local Storage" / "leveldb"
+    key = leveldb_key(ldb_dir)
+    cache = _session_cache
+    if key and cache["key"] == key and cache["expires"] > time.time() + 60:
+        return cache["token"]
     text = read_leveldb_strings(ldb_dir)
     if not text:
         return ""
@@ -294,6 +314,7 @@ def get_omaoutlook_calendar_session() -> str:
                 best_tok = secret
         except Exception:
             continue
+    cache.update(key=key, token=best_tok, expires=best_exp if best_tok else 0)
     return best_tok
 
 
@@ -1665,7 +1686,12 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
     window_end = (now + dt.timedelta(days=days_ahead)).replace(hour=23, minute=59, second=59, microsecond=0)
 
     effective_url = resolve_configured_ics_url(ics_url)
-    ics_text, sync_state = fetch_ics_text(effective_url)
+    # The ICS download runs at the same time as the M365 requests: both wait
+    # on the network most of the time.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        ics_job = pool.submit(fetch_ics_text, effective_url)
+        m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
+        ics_text, sync_state = ics_job.result()
 
     events: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -1690,7 +1716,6 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
 
     # Live M365 events go first so they win de-duplication: unlike the ICS
     # feed, they carry the WebLink that opens the item in Outlook.
-    m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
     if m365_events:
         add_unique(m365_events, "live")
 
@@ -1716,6 +1741,39 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
     }
 
 
+def serve(stdin: Any = None, stdout: Any = None) -> int:
+    """--serve: keep running and answer one JSON request on each stdin line,
+    so a sync does not start Python and read the Omaoutlook storage again.
+
+        {"cmd": "sync", "icsUrl": "..."}              -> the payload
+        {"cmd": "delete", "id": "...", "icsUrl": "..."} -> delete, then the payload
+
+    Each answer is one JSON line: the payload, or {"error": "..."}. The ICS
+    URL comes on stdin, which (unlike the command line) other users cannot
+    read. The script ends when stdin closes."""
+    stdin = stdin or sys.stdin
+    stdout = stdout or sys.stdout
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("a request must be a JSON object")
+            cmd = request.get("cmd")
+            if cmd == "delete":
+                delete_local_event(str(request.get("id") or ""))
+            elif cmd != "sync":
+                raise ValueError(f"unknown cmd {cmd!r}")
+            answer = collect_payload(ics_url=str(request.get("icsUrl") or ""))
+        except Exception as exc:
+            answer = {"error": f"{type(exc).__name__}: {exc}"}
+        stdout.write(json.dumps(answer) + "\n")
+        stdout.flush()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     tighten_private_files()
     parser = argparse.ArgumentParser(description="M365 Calendar & Omaoutlook bridge")
@@ -1739,7 +1797,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--add-offset-min", type=int, default=30, help="Start offset in minutes from now")
     parser.add_argument("--add-duration-min", type=int, default=30, help="Duration in minutes")
     parser.add_argument("--add-teams-url", default="", help="Optional Teams URL for the event")
+    parser.add_argument("--serve", action="store_true", help="Answer JSON requests on stdin (see serve())")
     args = parser.parse_args(argv)
+
+    if args.serve:
+        return serve()
 
     if args.paste_ics_from_clipboard:
         paste_ics_from_clipboard()

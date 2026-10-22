@@ -42,7 +42,7 @@ Item {
   })
   property string syncState: "idle"
   // True while the calendar script runs (a sync or a calendar action).
-  readonly property bool syncing: syncProc.running
+  readonly property bool syncing: syncServer.busy
   property bool icsConfigured: false
   property double nowMs: Date.now()
   property string selectedDateKey: CalendarModel.dateKeyFromDate(new Date())
@@ -55,28 +55,69 @@ Item {
   readonly property real nextUpProgress: root.nextUpEvent
     ? CalendarModel.eventProgress(root.nextUpEvent.startMs, root.nextUpEvent.endMs, root.nowMs)
     : 0.0
+  // The calendar script runs once, in --serve mode, and answers one JSON
+  // request on each stdin line. A sync then does not start Python and read
+  // the Omaoutlook storage again. Requests wait in `queue` and run one at a
+  // time, in order, so a delete that comes during a sync is never lost.
+  property var queue: []
+
   function refresh() {
-    if (syncProc.running) return
-    syncProc.command = ["python3", root.scriptPath]
-    syncProc.running = true
+    // A sync that waits already gets the newest data.
+    for (var i = 0; i < root.queue.length; i++) if (root.queue[i].cmd === "sync") return
+    root.queue = root.queue.concat([{ cmd: "sync" }])
+    root.pump()
   }
 
   onActiveChanged: {
     if (active && Date.now() - root.lastSyncMs > root.refreshMinutes * 60000) root.refresh()
   }
 
-  // Deletes that come while a sync runs wait for it, in order, so a
-  // confirmed delete is never lost.
-  property var pendingDeleteIds: []
-
   function deleteLocalEvent(eventId) {
     if (!eventId) return
-    if (syncProc.running) {
-      root.pendingDeleteIds = root.pendingDeleteIds.concat([String(eventId)])
+    root.queue = root.queue.concat([{ cmd: "delete", id: String(eventId) }])
+    root.pump()
+  }
+
+  function pump() {
+    if (syncServer.busy || root.queue.length === 0) return
+    if (!syncServer.running) {
+      // onStarted calls pump() again.
+      syncServer.running = true
       return
     }
-    syncProc.command = ["python3", root.scriptPath, "--delete-local-id", String(eventId)]
-    syncProc.running = true
+    var request = root.queue[0]
+    root.queue = root.queue.slice(1)
+    // The ICS URL holds a secret token: it goes on stdin, which other local
+    // users cannot read (unlike the command line or the environment).
+    request.icsUrl = root.icsUrl.trim()
+    syncServer.busy = true
+    syncServer.started = Date.now()
+    syncServer.write(JSON.stringify(request) + "\n")
+  }
+
+  function takePayload(raw) {
+    var parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch (e) {
+      console.warn("M365CalendarService: failed to parse JSON:", e)
+      root.syncState = "error"
+      return
+    }
+    // A failed sync keeps the last events, but says so in the header.
+    if (!parsed || parsed.error) {
+      root.syncState = "error: " + String((parsed && parsed.error) || "no answer")
+      return
+    }
+    root.nowMs = Date.now()
+    root.events = Array.isArray(parsed.events) ? parsed.events : []
+    root.eventsByDate = CalendarModel.groupEventsByDate(root.events)
+    root.outlook = parsed.outlook || ({ running: false, signedIn: false, unread: 0, visible: false, title: "" })
+    root.syncState = String(parsed.syncState || "live")
+    root.icsConfigured = parsed.icsConfigured === true
+    root.lastSyncMs = Date.now()
+    root.checkMeetingAlerts()
+    if (parsed.todayKey) root.todayKey = String(parsed.todayKey)
   }
 
   function openOutlookInbox() {
@@ -139,55 +180,46 @@ Item {
   }
 
   Process {
-    id: syncProc
-    property string stdoutBuffer: ""
-    // The published ICS URL holds a secret token: give it to the script in
-    // the environment, not on the command line, where /proc shows it to
-    // every local user. An empty value lets the script read m365.json.
-    environment: ({ M365_ICS_URL: root.icsUrl.trim() })
+    id: syncServer
+    // True while a request waits for its answer line.
+    property bool busy: false
+    property double started: 0
+    command: ["python3", root.scriptPath, "--serve"]
+    stdinEnabled: true
 
     stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        syncProc.stdoutBuffer += chunk
+      onRead: function(line) {
+        if (!line.trim()) return
+        syncServer.busy = false
+        root.takePayload(line)
+        root.pump()
       }
     }
 
-    onStarted: {
-      syncProc.stdoutBuffer = ""
-    }
+    onStarted: root.pump()
 
+    // The script stopped (a crash, or the watchdog). An open request failed;
+    // the next request starts the script again.
     onExited: function(exitCode) {
-      if (root.pendingDeleteIds.length > 0) {
-        var waiting = root.pendingDeleteIds[0]
-        root.pendingDeleteIds = root.pendingDeleteIds.slice(1)
-        Qt.callLater(function() { root.deleteLocalEvent(waiting) })
-      }
-      var raw = syncProc.stdoutBuffer.trim()
-      syncProc.stdoutBuffer = ""
-      // A failed sync keeps the last events, but says so in the header.
-      if (exitCode !== 0 || !raw) {
-        root.syncState = "error"
-        return
-      }
-      try {
-        var parsed = JSON.parse(raw)
-        root.nowMs = Date.now()
-        root.events = Array.isArray(parsed.events) ? parsed.events : []
-        root.eventsByDate = CalendarModel.groupEventsByDate(root.events)
-        root.outlook = parsed.outlook || ({ running: false, signedIn: false, unread: 0, visible: false, title: "" })
-        root.syncState = String(parsed.syncState || "live")
-        root.icsConfigured = parsed.icsConfigured === true
-        root.lastSyncMs = Date.now()
-        root.checkMeetingAlerts()
-        if (parsed.todayKey) {
-          root.todayKey = String(parsed.todayKey)
-        }
-      } catch (e) {
-        console.warn("M365CalendarService: failed to parse JSON:", e)
-        root.syncState = "error"
-      }
+      if (syncServer.busy) root.syncState = "error: the calendar script stopped (exit " + exitCode + ")"
+      syncServer.busy = false
+      if (root.queue.length > 0) restartTimer.restart()
     }
+  }
+
+  Timer {
+    id: restartTimer
+    interval: 2000
+    onTriggered: root.pump()
+  }
+
+  // A request that hangs (the network requests have 8 s timeouts, so this
+  // should not happen) stops the script, so the next sync starts fresh.
+  Timer {
+    interval: 15000
+    running: syncServer.busy
+    repeat: true
+    onTriggered: if (Date.now() - syncServer.started > 120000) syncServer.running = false
   }
 
   function checkMeetingAlerts() {

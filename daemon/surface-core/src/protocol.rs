@@ -29,6 +29,11 @@
 //!   mode menu. While no such client is connected, press and hold goes to the
 //!   next mode.
 //!
+//! - `tilt-watch {on}` → `{}`; `on: true` sends `tilt` events to this client:
+//!   `{x, y}` (the pen tilt in degrees, 0 = upright, at most 60 each second)
+//!   or `{error: "no-device" | "no-access"}`. `on: false` stops them. The
+//!   daemon reads the stylus only while a client watches.
+//!
 //! The `dial-menu` event: `{open, selected, mode, modes: [{id, label, icon}],
 //! pointer: {monitor, x, y} | null}`. `pointer` is in logical pixels relative to
 //! the monitor, taken when the menu opened.

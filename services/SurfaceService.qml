@@ -402,26 +402,29 @@ Item {
   // (SurfaceModel.pressureWidth and tiltWidth). The Scratchpad curves set them;
   // pen-feel.json keeps them. They change only the panel's own drawing:
   // Hyprland has no pressure curve for other apps.
-  property real penFirmness: 1.0       // 0.4 (soft) .. 2.5 (firm)
-  property real penMinWidth: 0.25      // the lightest line, 0.1 .. 0.6 of the width
-  property real penTiltShade: 1.0      // 0 = tilt off .. 3
-  property real penTiltFullAngle: 60   // degrees of lean for the full shade
+  property real penFirmness: 1.0       // 0.4 (soft) .. 4 (firm)
+  property real penMinWidth: 0.1       // the lightest line, 0.02 .. 0.6 of the width
+  property real penTiltShade: 2.0      // 0 = tilt off .. 5 (the flat pen draws 1 + shade wide)
+  property real penTiltStartAngle: 40  // degrees of lean where the shading starts (a writing grip leans about 40-45)
+  property real penTiltFullAngle: 70   // degrees of lean for the full shade
 
   function setPenFeel(key, value) {
     var v = Number(value)
-    if (key === "firmness") root.penFirmness = Math.max(0.4, Math.min(2.5, v))
-    else if (key === "minWidth") root.penMinWidth = Math.max(0.1, Math.min(0.6, v))
-    else if (key === "tiltShade") root.penTiltShade = Math.max(0, Math.min(3, v))
-    else if (key === "tiltFullAngle") root.penTiltFullAngle = Math.max(20, Math.min(80, v))
+    if (key === "firmness") root.penFirmness = Math.max(0.4, Math.min(4, v))
+    else if (key === "minWidth") root.penMinWidth = Math.max(0.02, Math.min(0.6, v))
+    else if (key === "tiltShade") root.penTiltShade = Math.max(0, Math.min(5, v))
+    else if (key === "tiltStartAngle") root.penTiltStartAngle = Math.max(0, Math.min(75, v))
+    else if (key === "tiltFullAngle") root.penTiltFullAngle = Math.max(20, Math.min(85, v))
     else return
     penFeelSave.restart()
   }
 
   function resetPenFeel() {
     root.penFirmness = 1.0
-    root.penMinWidth = 0.25
-    root.penTiltShade = 1.0
-    root.penTiltFullAngle = 60
+    root.penMinWidth = 0.1
+    root.penTiltShade = 2.0
+    root.penTiltStartAngle = 40
+    root.penTiltFullAngle = 70
     penFeelSave.restart()
   }
 
@@ -431,7 +434,7 @@ Item {
     interval: 600
     onTriggered: penFeelFile.setText(JSON.stringify({
       firmness: root.penFirmness, minWidth: root.penMinWidth,
-      tiltShade: root.penTiltShade, tiltFullAngle: root.penTiltFullAngle
+      tiltShade: root.penTiltShade, tiltStartAngle: root.penTiltStartAngle, tiltFullAngle: root.penTiltFullAngle
     }, null, 2) + "\n")
   }
 
@@ -443,10 +446,11 @@ Item {
     onLoaded: {
       var d = {}
       try { d = JSON.parse(text()) || {} } catch (e) {}
-      if (d.firmness !== undefined) root.penFirmness = Math.max(0.4, Math.min(2.5, Number(d.firmness) || 1))
-      if (d.minWidth !== undefined) root.penMinWidth = Math.max(0.1, Math.min(0.6, Number(d.minWidth) || 0.25))
-      if (d.tiltShade !== undefined) root.penTiltShade = Math.max(0, Math.min(3, Number(d.tiltShade) || 0))
-      if (d.tiltFullAngle !== undefined) root.penTiltFullAngle = Math.max(20, Math.min(80, Number(d.tiltFullAngle) || 60))
+      if (d.firmness !== undefined) root.penFirmness = Math.max(0.4, Math.min(4, Number(d.firmness) || 1))
+      if (d.minWidth !== undefined) root.penMinWidth = Math.max(0.02, Math.min(0.6, Number(d.minWidth) || 0.1))
+      if (d.tiltShade !== undefined) root.penTiltShade = Math.max(0, Math.min(5, Number(d.tiltShade) || 0))
+      if (d.tiltStartAngle !== undefined) root.penTiltStartAngle = Math.max(0, Math.min(75, Number(d.tiltStartAngle) || 0))
+      if (d.tiltFullAngle !== undefined) root.penTiltFullAngle = Math.max(20, Math.min(85, Number(d.tiltFullAngle) || 70))
     }
   }
 

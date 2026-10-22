@@ -1,7 +1,6 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Io
 import qs.Commons
 import "../theme"
 import "../../model/SurfaceModel.js" as SurfaceModel
@@ -11,7 +10,7 @@ import "../../model/SurfaceModel.js" as SurfaceModel
 // when the pen leans (SurfaceModel.tiltWidth), as a pencil that shades on its
 // side. The pen's eraser end erases; a finger or the mouse draws at a fixed
 // pressure. Two gauges under the canvas graph the last pressure and tilt
-// samples. Qt Quick gives no tilt to QML, so scripts/pen_tilt.py reads it
+// samples. Qt Quick gives no tilt to QML, so the surfaced daemon reads it
 // from the stylus device.
 ColumnLayout {
   id: root
@@ -25,18 +24,24 @@ ColumnLayout {
   property color inkColor: Color.accent
   property int strokeWidth: 6
   readonly property real firmness: svc ? svc.penFirmness : 1.0
-  readonly property real minWidth: svc ? svc.penMinWidth : 0.25
-  readonly property real tiltFullAngle: svc ? svc.penTiltFullAngle : 60
+  readonly property real minWidth: svc ? svc.penMinWidth : 0.1
+  readonly property real tiltFullAngle: svc ? svc.penTiltFullAngle : 70
+  readonly property real tiltStartAngle: svc ? svc.penTiltStartAngle : 40
   property real lastPressure: 0
-  // Tilt in degrees on each axis (0 = upright), from scripts/pen_tilt.py.
-  property real tiltX: 0
-  property real tiltY: 0
+  // Tilt in degrees on each axis (0 = upright), from the daemon's `tilt`
+  // events. The daemon reads the stylus only while this pad shows.
+  readonly property var daemon: svc ? svc.daemon : null
+  readonly property var tiltData: daemon ? daemon.tilt : null
+  readonly property real tiltX: tiltData && tiltData.x !== undefined ? Number(tiltData.x) : 0
+  readonly property real tiltY: tiltData && tiltData.y !== undefined ? Number(tiltData.y) : 0
   readonly property real tiltAngle: SurfaceModel.tiltAngle(tiltX, tiltY)
   // How much a lean widens the line: 0 = off, 1 = shade, 2 = broad.
-  readonly property real tiltShade: svc ? svc.penTiltShade : 1
+  readonly property real tiltShade: svc ? svc.penTiltShade : 2
   // "" when tilt works, else "no-access" or "no-device" (from the script).
-  property string tiltError: ""
-  readonly property string scriptDir: decodeURIComponent(String(Qt.resolvedUrl("../../scripts")).replace(/^file:\/\//, ""))
+  readonly property string tiltError: !daemon || !daemon.ready ? "no-daemon"
+    : daemon.tiltWatchError !== "" ? "old-daemon"
+    : tiltData && tiltData.error ? String(tiltData.error)
+    : !tiltData ? "waiting" : ""
   readonly property string notesDir: Quickshell.env("HOME") + "/Pictures/SurfaceNotes"
   readonly property color fg: Color.foreground
 
@@ -125,38 +130,15 @@ ColumnLayout {
   // The pen tip's line width: pressure first, then tilt.
   function penWidth(pressure) {
     return SurfaceModel.tiltWidth(SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness, root.minWidth),
-      root.tiltAngle, root.tiltShade, root.tiltFullAngle)
+      root.tiltAngle, root.tiltShade, root.tiltFullAngle, root.tiltStartAngle)
   }
 
-  // Reads the tilt while the Scratchpad shows. The script stops with the shell.
-  Process {
-    id: tiltProc
-    running: root.visible
-    command: ["python3", root.scriptDir + "/pen_tilt.py"]
-    // The script waits for the stylus itself; if it still stops, start it
-    // again after a pause while the Scratchpad shows.
-    onExited: if (root.visible) tiltRestart.restart()
-    stdout: SplitParser {
-      onRead: function(line) {
-        var msg
-        try { msg = JSON.parse(line) } catch (e) { return }
-        if (msg.error) {
-          root.tiltError = msg.error
-          return
-        }
-        root.tiltError = ""
-        root.tiltX = Number(msg.x) || 0
-        root.tiltY = Number(msg.y) || 0
-      }
-    }
-  }
-
-  Timer {
-    id: tiltRestart
-    interval: 3000
-    // A new binding (not `running = true`) starts the script and keeps it
-    // tied to the page: it still stops when the Scratchpad hides.
-    onTriggered: if (!tiltProc.running) tiltProc.running = Qt.binding(function() { return root.visible })
+  // Ask the daemon for tilt while the pad shows.
+  Binding {
+    target: root.daemon
+    property: "tiltWanted"
+    value: root.visible
+    when: !!root.daemon
   }
 
   function save() {
@@ -269,7 +251,7 @@ ColumnLayout {
         ctx.globalCompositeOperation = "source-over"
       }
 
-      // Pen tip: pressure from the tablet, tilt from pen_tilt.py.
+      // Pen tip: pressure from the tablet, tilt from the daemon.
       PointHandler {
         id: penTip
         acceptedDevices: PointerDevice.Stylus
@@ -421,9 +403,10 @@ ColumnLayout {
       title: "PEN TILT"
       valueText: root.tiltError === "" ? Math.round(root.tiltAngle) + "\u00b0" : "\u2014"
       tint: ThemeColors.cyan
-      note: root.tiltError === "no-access"
+      note: root.tiltError === "no-access" || root.tiltError === "old-daemon"
         ? "Tilt needs the updated omarchy-surface package (run packaging/install-local.sh)."
-        : root.tiltError === "no-device" ? "No pen with tilt was found." : ""
+        : root.tiltError === "no-device" ? "No pen with tilt was found."
+        : root.tiltError === "no-daemon" ? "Tilt needs the surfaced daemon, which is not running." : ""
     }
 
     // The lean direction: the dot moves from the centre toward the side the

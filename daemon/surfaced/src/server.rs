@@ -16,6 +16,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use crate::dial::{DialHandle, SimulatedInput};
 use crate::hypr;
 use crate::state::State;
+use crate::tilt::{TiltGuard, TiltHandle};
 
 /// Longest accepted request line. Stops a bad client from filling memory.
 const MAX_LINE: usize = 64 * 1024;
@@ -27,6 +28,8 @@ pub struct Shared {
     pub dial: DialHandle,
     /// Clients that subscribed with `overlay: true` and can show the Dial menu.
     pub overlays: Arc<AtomicUsize>,
+    /// Pen tilt, read only while a client watches (`tilt-watch`).
+    pub tilt: TiltHandle,
 }
 
 /// Counts one overlay client while it lives.
@@ -89,6 +92,9 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
     let mut greeted = false;
     let mut subscription: Option<tokio::task::JoinHandle<()>> = None;
     let mut overlay: Option<OverlayGuard> = None;
+    // `tilt-watch {on: true}`: the task that sends `tilt` events, and the
+    // guard that keeps the reader running.
+    let mut tilt: Option<(tokio::task::JoinHandle<()>, TiltGuard)> = None;
     let mut buf = String::new();
     loop {
         buf.clear();
@@ -128,6 +134,19 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
                 }
                 Response::ok(id, json!({}))
             }
+            "tilt-watch" => {
+                let on = request
+                    .params
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if on && tilt.is_none() {
+                    tilt = Some((spawn_tilt(&shared, out_tx.clone()), shared.tilt.watch()));
+                } else if !on && let Some((task, _guard)) = tilt.take() {
+                    task.abort();
+                }
+                Response::ok(id, json!({}))
+            }
             method => match handle(&shared, method, request.params).await {
                 Ok(result) => Response::ok(id, result),
                 Err(e) => Response::err(id, format!("{e:#}")),
@@ -136,6 +155,9 @@ async fn client(stream: UnixStream, shared: Arc<Shared>) -> Result<()> {
         send(&out_tx, &response).await;
     }
     if let Some(task) = subscription {
+        task.abort();
+    }
+    if let Some((task, _guard)) = tilt {
         task.abort();
     }
     drop(overlay);
@@ -289,6 +311,27 @@ fn spawn_subscription(shared: &Shared, out: mpsc::Sender<String>) -> tokio::task
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
+            };
+            if out.send(line(&event)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// Forward the pen tilt to one client as `tilt` events.
+fn spawn_tilt(shared: &Shared, out: mpsc::Sender<String>) -> tokio::task::JoinHandle<()> {
+    let mut tilt = shared.tilt.events.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let data = match tilt.recv().await {
+                Ok(data) => data,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            let event = Event {
+                event: "tilt".into(),
+                data,
             };
             if out.send(line(&event)).await.is_err() {
                 break;

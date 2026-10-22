@@ -4,7 +4,7 @@
 
 mod actions;
 mod engine;
-mod hw;
+pub(crate) mod hw;
 
 use serde::Serialize;
 use serde_json::json;

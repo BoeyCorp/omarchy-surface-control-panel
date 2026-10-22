@@ -800,5 +800,43 @@ class TestSyncStateAndCaches(unittest.TestCase):
             self.assertEqual(list(Path(tmp).rglob("m365.ics*")), [])
 
 
+class TestServeMode(unittest.TestCase):
+    def test_answers_one_line_per_request(self) -> None:
+        import io
+        from scripts import m365_calendar as mod
+        requests = io.StringIO('{"cmd": "sync", "icsUrl": "https://a.example/x.ics"}\n\n'
+                               '{"cmd": "delete", "id": "local-1"}\nnot json\n{"cmd": "nope"}\n')
+        out = io.StringIO()
+        with patch.object(mod, "collect_payload", side_effect=lambda ics_url="": {"url": ics_url}) as collect, \
+                patch.object(mod, "delete_local_event") as delete:
+            self.assertEqual(mod.serve(requests, out), 0)
+        answers = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(answers[0], {"url": "https://a.example/x.ics"})
+        self.assertEqual(answers[1], {"url": ""})
+        delete.assert_called_once_with("local-1")
+        self.assertIn("error", answers[2])
+        self.assertIn("unknown cmd", answers[3]["error"])
+        self.assertEqual(collect.call_count, 2)
+
+    def test_token_cache_reads_the_storage_once(self) -> None:
+        from scripts import m365_calendar as mod
+        future = int(__import__("time").time()) + 3600
+        blob = json.dumps({"credentialType": "AccessToken", "expiresOn": future,
+                           "target": "https://outlook.office.com/Calendars.ReadWrite", "secret": "tok"},
+                          separators=(",", ":"))  # compact, as in the storage
+        mod._session_cache.update(key=None, token="", expires=0)
+        with patch.object(mod, "leveldb_key", return_value=(("000001.log", 1, 1),)), \
+                patch.object(mod, "read_leveldb_strings", return_value=blob) as read:
+            self.assertEqual(mod.get_omaoutlook_calendar_session(), "tok")
+            self.assertEqual(mod.get_omaoutlook_calendar_session(), "tok")
+            self.assertEqual(read.call_count, 1)
+        # The storage changed: read it again.
+        with patch.object(mod, "leveldb_key", return_value=(("000001.log", 2, 2),)), \
+                patch.object(mod, "read_leveldb_strings", return_value=blob) as read:
+            mod.get_omaoutlook_calendar_session()
+            self.assertEqual(read.call_count, 1)
+        mod._session_cache.update(key=None, token="", expires=0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -596,12 +596,11 @@ function updatedText(updatedMs, nowMs) {
 
 // Pen pressure curve for the scratchpad. `pressure` is 0..1, `firmness`
 // is 0.5 (soft: light pressure draws thick) .. 2.0 (firm). The width stays
-// between `minRatio` (default 25%) and 100% of `baseWidth`, so a light
-// stroke is still visible.
+// between `minRatio` (default 10%) and 100% of `baseWidth`.
 function pressureWidth(baseWidth, pressure, firmness, minRatio) {
   var p = Math.max(0, Math.min(1, Number(pressure)))
   var k = Math.max(0.25, Math.min(4, Number(firmness) || 1))
-  var lo = minRatio === undefined ? 0.25 : Math.max(0.05, Math.min(1, Number(minRatio) || 0.25))
+  var lo = minRatio === undefined ? 0.1 : Math.max(0.02, Math.min(1, Number(minRatio) || 0.1))
   var curved = Math.pow(p, k)
   return Number(baseWidth) * (lo + (1 - lo) * curved)
 }
@@ -614,14 +613,18 @@ function tiltAngle(tiltX, tiltY) {
   return Math.min(90, Math.sqrt(x * x + y * y))
 }
 
-// The line width with tilt, as a pencil that shades on its side: upright
-// keeps `width`; at `fullAngle` degrees (default 60) or more the line is
-// `1 + shade` times as wide. `shade` 0 turns tilt off.
-function tiltWidth(width, tiltDeg, shade, fullAngle) {
-  var full = Math.max(10, Math.min(90, Number(fullAngle) || 60))
-  var t = Math.max(0, Math.min(1, (Number(tiltDeg) || 0) / full))
+// The line width with tilt, as a pencil that shades on its side. Up to
+// `startAngle` (default 40 degrees, about the lean of a normal writing grip)
+// the width does not change; from there it grows smoothly, and at
+// `fullAngle` (default 70) or more the line is `1 + shade` times as wide.
+// `shade` 0 turns tilt off.
+function tiltWidth(width, tiltDeg, shade, fullAngle, startAngle) {
+  var start = startAngle === undefined ? 40 : Math.max(0, Math.min(80, Number(startAngle) || 0))
+  var full = Math.max(start + 5, Math.min(90, Number(fullAngle) || 70))
+  var t = Math.max(0, Math.min(1, ((Number(tiltDeg) || 0) - start) / (full - start)))
   var s = Math.max(0, Number(shade) || 0)
-  return Number(width) * (1 + s * t * t)
+  // Smoothstep: no sudden jump at either end.
+  return Number(width) * (1 + s * t * t * (3 - 2 * t))
 }
 
 // Battery health from the full and the design capacity, for example

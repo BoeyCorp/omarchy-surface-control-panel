@@ -959,8 +959,8 @@ Item {
           title: "PRESSURE CURVE"
           trailing: Math.round(testPad.lastPressure * 100) + "% now"
           CurveGraph {
-            curve: function(x) { return Model.pressureWidth(1, x, root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.25) }
-            inputs: [root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.25]
+            curve: function(x) { return Model.pressureWidth(1, x, root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.1) }
+            inputs: [root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.1]
             marker: testPad.lastPressure > 0 ? testPad.lastPressure : -1
           }
           Message { text: "Across: how hard you press. Up: the line width." }
@@ -968,7 +968,7 @@ Item {
             Layout.fillWidth: true
             label: "Firmness"
             minimumValue: 40
-            maximumValue: 250
+            maximumValue: 400
             value: root.svc ? Math.round(root.svc.penFirmness * 100) : 100
             valueText: !root.svc ? "" : root.svc.penFirmness < 0.85 ? "Soft" : root.svc.penFirmness > 1.25 ? "Firm" : "Normal"
             onValueMoved: function(v) { root.svc.setPenFeel("firmness", v / 100) }
@@ -976,9 +976,9 @@ Item {
           TouchSlider {
             Layout.fillWidth: true
             label: "Lightest line"
-            minimumValue: 10
+            minimumValue: 2
             maximumValue: 60
-            value: root.svc ? Math.round(root.svc.penMinWidth * 100) : 25
+            value: root.svc ? Math.round(root.svc.penMinWidth * 100) : 10
             valueText: value + "% of the width"
             onValueMoved: function(v) { root.svc.setPenFeel("minWidth", v / 100) }
           }
@@ -992,33 +992,45 @@ Item {
             tint: ThemeColors.cyan
             // Up: the width with the lean, from 1x (bottom) to 4x (top).
             curve: function(x) {
-              return (Model.tiltWidth(1, x * 90, root.svc ? root.svc.penTiltShade : 1, root.svc ? root.svc.penTiltFullAngle : 60) - 1) / 3
+              return (Model.tiltWidth(1, x * 90, root.svc ? root.svc.penTiltShade : 2,
+                root.svc ? root.svc.penTiltFullAngle : 70, root.svc ? root.svc.penTiltStartAngle : 40) - 1) / 5
             }
-            inputs: [root.svc ? root.svc.penTiltShade : 1, root.svc ? root.svc.penTiltFullAngle : 60]
+            inputs: [root.svc ? root.svc.penTiltShade : 2, root.svc ? root.svc.penTiltFullAngle : 70,
+              root.svc ? root.svc.penTiltStartAngle : 40]
             marker: testPad.tiltError === "" ? testPad.tiltAngle / 90 : -1
           }
           Message {
-            text: testPad.tiltError === ""
-              ? "Across: the lean, 0\u00b0 to 90\u00b0. Up: how much wider the line gets (to 4\u00d7)."
+            text: testPad.tiltError === "" || testPad.tiltError === "waiting"
+              ? "Across: the lean, 0\u00b0 to 90\u00b0. Up: how much wider the line gets (to 6\u00d7). Start the shading above the angle of your normal grip."
               : "Tilt is not available: " + testPad.tiltError + "."
           }
           TouchSlider {
             Layout.fillWidth: true
             label: "Shading"
             minimumValue: 0
-            maximumValue: 300
+            maximumValue: 500
             accentRole: "green"
-            value: root.svc ? Math.round(root.svc.penTiltShade * 100) : 100
+            value: root.svc ? Math.round(root.svc.penTiltShade * 100) : 200
             valueText: value === 0 ? "Off" : "up to " + ((value + 100) / 100).toFixed(1) + "\u00d7"
             onValueMoved: function(v) { root.svc.setPenFeel("tiltShade", v / 100) }
           }
           TouchSlider {
             Layout.fillWidth: true
+            label: "Shading starts at"
+            minimumValue: 0
+            maximumValue: 75
+            accentRole: "green"
+            value: root.svc ? Math.round(root.svc.penTiltStartAngle) : 40
+            valueText: value + "\u00b0 lean"
+            onValueMoved: function(v) { root.svc.setPenFeel("tiltStartAngle", v) }
+          }
+          TouchSlider {
+            Layout.fillWidth: true
             label: "Full shade at"
             minimumValue: 20
-            maximumValue: 80
+            maximumValue: 85
             accentRole: "green"
-            value: root.svc ? Math.round(root.svc.penTiltFullAngle) : 60
+            value: root.svc ? Math.round(root.svc.penTiltFullAngle) : 70
             valueText: value + "\u00b0 lean"
             onValueMoved: function(v) { root.svc.setPenFeel("tiltFullAngle", v) }
           }
