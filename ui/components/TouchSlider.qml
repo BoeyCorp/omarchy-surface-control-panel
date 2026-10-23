@@ -10,6 +10,10 @@ Rectangle {
   property int value: 50
   property int minimumValue: 0
   property int maximumValue: 100
+  // The lowest value a drag or tap can set. The scale still starts at
+  // minimumValue, so sliders with the same scale line up (the backlight
+  // stops at 5% but its 50% is in the middle, as on the volume slider).
+  property int lowestValue: minimumValue
   property string accentRole: "accent" // "accent" | "amber" | "green"
 
   property bool dragging: false
@@ -97,7 +101,7 @@ Rectangle {
     property bool moved: false
 
     function setValue(nextVal) {
-      nextVal = Math.max(root.minimumValue, Math.min(root.maximumValue, Math.round(nextVal)))
+      nextVal = Math.max(Math.max(root.minimumValue, root.lowestValue), Math.min(root.maximumValue, Math.round(nextVal)))
       if (nextVal !== root.dragValue) {
         root.dragValue = nextVal
         root.valueMoved(nextVal)

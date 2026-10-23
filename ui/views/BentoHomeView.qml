@@ -338,8 +338,7 @@ Item {
           Layout.preferredHeight: Math.round(Style.space(44) * 0.8)
           label: "Surface eDP-1 Backlight"
           value: root.systemService ? root.systemService.brightnessPercent : 80
-          minimumValue: 5
-          maximumValue: 100
+          lowestValue: 5
           valueText: (root.systemService ? root.systemService.brightnessPercent : 80) + "%"
           accentRole: "amber"
           onValueMoved: function(v) {
