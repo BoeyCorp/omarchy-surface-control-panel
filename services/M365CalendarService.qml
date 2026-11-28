@@ -314,7 +314,8 @@ Item {
       property int ttlMs: 1800000
       property bool cleaned: false
       stdout: StdioCollector { id: choice }
-      Timer {
+      // Process has no default property, so the Timer goes in a property.
+      property Timer ttlTimer: Timer {
         interval: Math.max(60000, proc.ttlMs)
         running: proc.running
         repeat: false

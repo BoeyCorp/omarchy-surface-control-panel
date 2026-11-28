@@ -62,7 +62,8 @@ Rectangle {
 
       Text {
         visible: root.stateText !== ""
-        Layout.maximumWidth: parent.width * 0.55
+        // Bind to the tile, not the RowLayout, to avoid a layout loop.
+        Layout.maximumWidth: (root.width - Style.space(20)) * 0.55
         horizontalAlignment: Text.AlignRight
         text: root.stateText
         textFormat: Text.PlainText
