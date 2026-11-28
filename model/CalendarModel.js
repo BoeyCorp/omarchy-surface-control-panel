@@ -25,9 +25,10 @@ function isoWeek(year, monthOneIndexed, day) {
 }
 
 // Returns 42 cells (6 weeks, Monday-first) for a full month calendar grid.
-function buildMonthGrid(year, monthZeroIndexed, selectedDateKey, eventsByDate) {
-  var todayKey = dateKeyFromDate(new Date())
-  var selKey = selectedDateKey || todayKey
+// Optional `todayKey` lets callers bind `isToday` reactively across midnight.
+function buildMonthGrid(year, monthZeroIndexed, selectedDateKey, eventsByDate, todayKey) {
+  var today = todayKey ? String(todayKey) : dateKeyFromDate(new Date())
+  var selKey = selectedDateKey || today
   var firstOfMonth = new Date(year, monthZeroIndexed, 1)
   var startOffset = (firstOfMonth.getDay() + 6) % 7 // Monday = 0
   var gridStart = new Date(year, monthZeroIndexed, 1 - startOffset)
@@ -44,7 +45,7 @@ function buildMonthGrid(year, monthZeroIndexed, selectedDateKey, eventsByDate) {
       month: d.getMonth(),
       day: d.getDate(),
       inMonth: d.getMonth() === monthZeroIndexed,
-      isToday: k === todayKey,
+      isToday: k === today,
       isSelected: k === selKey,
       eventCount: list.length,
       hasTeams: list.some(function(ev) { return !!ev.teamsUrl }),
@@ -54,6 +55,19 @@ function buildMonthGrid(year, monthZeroIndexed, selectedDateKey, eventsByDate) {
   return cells
 }
 
+// Formats a human-readable duration between two epoch timestamps, e.g. "30 min", "1 h", "1 h 30 min".
+function durationText(startMs, endMs) {
+  var s = Number(startMs)
+  var e = Number(endMs)
+  if (!isFinite(s) || !isFinite(e)) return ""
+  var mins = Math.round((e - s) / 60000)
+  if (!(mins > 0)) return ""
+  var h = Math.floor(mins / 60)
+  var m = mins % 60
+  if (h === 0) return m + " min"
+  return m === 0 ? (h + " h") : (h + " h " + m + " min")
+}
+
 // Formats countdown to `startEpochMs` relative to `nowMs`.
 function formatCountdown(startEpochMs, endEpochMs, nowMs) {
   var now = Number(nowMs) || Date.now()
@@ -61,6 +75,7 @@ function formatCountdown(startEpochMs, endEpochMs, nowMs) {
   var end = Number(endEpochMs) || 0
   if (!start) return ""
   if (now >= start && (end === 0 || now < end)) {
+    if (end === 0) return "LIVE NOW"
     var leftMin = Math.max(1, Math.round((end - now) / 60000))
     return "LIVE NOW • " + leftMin + "M LEFT"
   }
@@ -121,45 +136,66 @@ function groupEventsByDate(events) {
 // kind is live | cached | syncing | error | idle. The long error text goes
 // in its own line (syncErrorText), so the pill keeps its size.
 function syncLabel(state, syncing) {
-  var s = String(state || "").toLowerCase()
+  var s = String(state || "").trim().toLowerCase()
   if (syncing) return { label: "● Syncing…", kind: "syncing" }
-  if (s.indexOf("live") !== -1) return { label: "● Live • Sync", kind: "live" }
-  if (s.indexOf("cached") !== -1) return { label: "● Cached • Sync", kind: "cached" }
   if (s.indexOf("error") === 0) return { label: "● Error • Retry", kind: "error" }
+  if (s.indexOf("live") === 0) return { label: "● Live • Sync", kind: "live" }
+  if (s.indexOf("cached") === 0) return { label: "● Cached • Sync", kind: "cached" }
   return { label: "● Sync", kind: "idle" }
 }
 
 // The error detail for a failed sync, or "" if the sync did not fail.
 function syncErrorText(state) {
-  var s = String(state || "")
+  var s = String(state || "").trim()
   if (s.toLowerCase().indexOf("error") !== 0) return ""
   var detail = s.replace(/^error:?\s*/i, "")
   return detail ? "Sync failed: " + detail : "Sync failed. The last events stay on screen."
 }
 
 // True for an http(s) URL: the only links that the panel hands to a browser
-// or to xdg-open. file:, javascript:, and custom handlers are refused.
+// or to xdg-open. file:, javascript:, control chars, whitespace, and custom handlers are refused.
 function isWebUrl(url) {
-  return /^https?:\/\/[^\s]+$/i.test(String(url || "").trim())
+  var raw = String(url || "")
+  if (/[\x00-\x1f\x7f]/.test(raw)) return false
+  var s = raw.trim()
+  if (!s || /\s/.test(s)) return false
+  return /^https?:\/\/[^\/?#\s]+/i.test(s)
 }
 
-// True for a Microsoft Teams join link on a Teams host (not a look-alike
-// host that only contains "teams.microsoft.com").
-function isTeamsUrl(url) {
-  var m = String(url || "").trim().match(/^https:\/\/([^\/?#:]+)/i)
+function _matchesHttpsHost(url, allowedHosts) {
+  var raw = String(url || "")
+  if (/[\x00-\x1f\x7f]/.test(raw)) return false
+  var s = raw.trim()
+  if (!s || /\s/.test(s)) return false
+  var m = s.match(/^https:\/\/([^\/?#:@\s]+)(?::\d+)?(?:[\/?#]|$)/i)
   if (!m) return false
   var host = m[1].toLowerCase()
-  var hosts = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"]
-  for (var i = 0; i < hosts.length; i++)
-    if (host === hosts[i] || host.slice(-(hosts[i].length + 1)) === "." + hosts[i]) return true
+  for (var i = 0; i < allowedHosts.length; i++) {
+    var h = allowedHosts[i]
+    if (host === h || host.slice(-(h.length + 1)) === "." + h) return true
+  }
   return false
 }
 
-// Finds the next active or upcoming event within the next 36 hours.
-// Cancelled and free events do not count.
+// True for a Microsoft Teams join link on a Teams host (not a look-alike
+// host or userinfo-spoofed URL).
+function isTeamsUrl(url) {
+  return _matchesHttpsHost(url, ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"])
+}
+
+// True for an Outlook web link on an official Outlook host over https://.
+function isOutlookUrl(url) {
+  return _matchesHttpsHost(url, ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft", "outlook.live.com"])
+}
+
 // The key that marks one occurrence of an event as alerted.
+// Keyed on normalized (title, startMs) so M365 and ICS duplicates share a key;
+// falls back to id when title is absent so untitled events do not collide.
 function alertKey(ev) {
-  return String((ev && ev.id) || "") + "|" + String((ev && ev.startMs) || 0)
+  var title = String((ev && ev.title) || "").trim().toLowerCase().replace(/\s+/g, " ")
+  var label = title || String((ev && ev.id) || "")
+  var start = Number(ev && ev.startMs) || 0
+  return label + "|" + String(start)
 }
 
 // Meetings to alert now: events that start within `leadMinutes` (or that
@@ -170,6 +206,7 @@ function meetingAlertsDue(events, nowMs, leadMinutes, alerted) {
   var lead = Math.max(0, Number(leadMinutes) || 0) * 60000
   var now = Number(nowMs) || Date.now()
   var done = alerted || ({})
+  var seen = ({})
   var out = []
   if (lead <= 0 || !Array.isArray(events)) return out
   for (var i = 0; i < events.length; i++) {
@@ -179,7 +216,9 @@ function meetingAlertsDue(events, nowMs, leadMinutes, alerted) {
     if (String(ev.response || "").toLowerCase() === "declined") continue
     var until = (Number(ev.startMs) || 0) - now
     if (until > lead || until < -60000) continue
-    if (done[alertKey(ev)]) continue
+    var key = alertKey(ev)
+    if (done[key] || seen[key]) continue
+    seen[key] = true
     out.push(ev)
   }
   return out
@@ -196,13 +235,17 @@ function meetingAlertText(ev, nowMs) {
   return { title: String(ev.title || "Meeting"), body: parts.join(" \u2022 ") }
 }
 
+// Finds the next active or upcoming timed event within the next 36 hours.
+// All-day, cancelled, declined, and free events do not count.
 function pickNextUpEvent(events, nowMs) {
   var now = Number(nowMs) || Date.now()
   if (!Array.isArray(events) || events.length === 0) return null
   var best = null
   for (var i = 0; i < events.length; i++) {
     var ev = events[i]
-    if (!ev || ev.isCancelled === true || String(ev.status || "").toUpperCase() === "FREE") continue
+    if (!ev || ev.isAllDay === true || ev.isCancelled === true) continue
+    if (String(ev.status || "").toUpperCase() === "FREE") continue
+    if (String(ev.response || "").toLowerCase() === "declined") continue
     var start = Number(ev.startMs) || 0
     var end = Number(ev.endMs) || (start + 1800000)
     if (end <= now || start > now + 36 * 3600000) continue

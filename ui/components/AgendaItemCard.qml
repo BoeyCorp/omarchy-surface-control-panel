@@ -11,6 +11,7 @@ Rectangle {
   signal joinClicked(string teamsUrl)
   signal deleteClicked(string eventId)
 
+  readonly property var formatLocale: Qt.locale(typeof I18n !== "undefined" && I18n && I18n.formatLocale ? I18n.formatLocale : "en-US")
   readonly property string statusText: String((eventData && eventData.status) || "BUSY")
   readonly property string teamsUrl: String((eventData && eventData.teamsUrl) || "")
   readonly property string location: String((eventData && eventData.location) || "")
@@ -32,7 +33,7 @@ Rectangle {
   readonly property string dayText: {
     var ms = Number(eventData && eventData.startMs)
     if (!(ms > 0)) return ""
-    return Qt.formatDate(new Date(ms), "ddd d MMM")
+    return new Date(ms).toLocaleDateString(root.formatLocale, "ddd d MMM")
   }
 
   readonly property color stripeColor: {
@@ -50,7 +51,7 @@ Rectangle {
   border.width: 1
   border.color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.1)
 
-  // Tapping anywhere on the card opens the event in Outlook; the JOIN and
+  // Tapping anywhere on the card opens the event details; the JOIN and
   // delete buttons sit above this area and keep their own actions.
   MouseArea {
     id: openArea
@@ -84,6 +85,7 @@ Rectangle {
       Text {
         visible: !root.isAllDay
         text: String((root.eventData && root.eventData.startText) || "--:--")
+        textFormat: Text.PlainText
         color: Color.accent
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -93,6 +95,7 @@ Rectangle {
       Text {
         visible: !root.isAllDay
         text: String((root.eventData && root.eventData.endText) || "")
+        textFormat: Text.PlainText
         color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -100,7 +103,7 @@ Rectangle {
 
       Rectangle {
         visible: root.isAllDay
-        height: Style.space(22)
+        Layout.preferredHeight: Style.space(22)
         Layout.preferredWidth: allDayBadgeText.implicitWidth + Style.space(10)
         radius: Style.space(4)
         color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.2)
@@ -111,6 +114,7 @@ Rectangle {
           id: allDayBadgeText
           anchors.centerIn: parent
           text: "ALL DAY"
+          textFormat: Text.PlainText
           color: Color.accent
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -146,6 +150,7 @@ Rectangle {
           if (root.teamsUrl !== "") parts.push("Teams")
           return parts.join(" • ")
         }
+        textFormat: Text.PlainText
         color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -180,6 +185,7 @@ Rectangle {
         visible: root.description !== ""
         Layout.fillWidth: true
         text: root.description
+        textFormat: Text.PlainText
         color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -194,8 +200,8 @@ Rectangle {
     Rectangle {
       visible: root.teamsUrl !== ""
       Layout.alignment: Qt.AlignVCenter
-      width: Style.space(64)
-      height: Style.space(36)
+      Layout.preferredWidth: Style.space(64)
+      Layout.preferredHeight: Style.space(38)
       radius: Style.space(8)
       color: Qt.rgba(root.stripeColor.r, root.stripeColor.g, root.stripeColor.b, joinArea.pressed ? 0.4 : 0.22)
       border.width: 1
@@ -204,6 +210,7 @@ Rectangle {
       Text {
         anchors.centerIn: parent
         text: "JOIN"
+        textFormat: Text.PlainText
         color: Color.foreground
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -220,51 +227,24 @@ Rectangle {
 
     // Delete in two taps: the first tap asks ("Delete?"), the second tap
     // within 3 s deletes. A stray tap on a touchscreen deletes nothing.
-    Rectangle {
-      id: deleteButton
+    ConfirmActionButton {
       visible: root.isLocal
-      property bool armed: false
       Layout.alignment: Qt.AlignVCenter
-      implicitWidth: armed ? deleteText.implicitWidth + Style.space(20) : Style.space(28)
-      height: Style.space(28)
-      radius: Style.space(6)
-      color: Qt.rgba(root.urgentColor.r, root.urgentColor.g, root.urgentColor.b,
-                     deleteMouseArea.pressed ? 0.35 : (armed ? 0.28 : 0.16))
-      border.width: armed ? 2 : 1
-      border.color: Qt.rgba(root.urgentColor.r, root.urgentColor.g, root.urgentColor.b, armed ? 0.9 : 0.4)
-
-      Text {
-        id: deleteText
-        anchors.centerIn: parent
-        text: deleteButton.armed ? "Delete?" : "✕"
-        color: root.urgentColor
-        font.family: Style.font.family
-        font.pixelSize: deleteButton.armed ? Style.font.caption : Style.font.body
-        font.bold: true
-      }
-
-      Timer {
-        id: disarm
-        interval: 3000
-        onTriggered: deleteButton.armed = false
-      }
-
-      MouseArea {
-        id: deleteMouseArea
-        // A larger hit area than the drawn button, for a finger.
-        anchors.fill: parent
-        anchors.margins: -Style.space(8)
-        onClicked: {
-          if (!deleteButton.armed) {
-            deleteButton.armed = true
-            disarm.restart()
-            return
-          }
-          deleteButton.armed = false
-          disarm.stop()
-          root.deleteClicked(String((root.eventData && root.eventData.id) || ""))
-        }
-      }
+      Layout.preferredWidth: implicitWidth
+      Layout.preferredHeight: Style.space(32)
+      idleText: "✕"
+      armedText: "Delete?"
+      idleTint: root.urgentColor
+      armedTint: root.urgentColor
+      minIdleWidth: Style.space(32)
+      horizontalPadding: Style.space(20)
+      hitMargin: Style.space(8)
+      idleFontSize: Style.font.body
+      armedFontSize: Style.font.caption
+      idleFillAlpha: 0.16
+      armedFillAlpha: 0.28
+      idleBorderAlpha: 0.4
+      onConfirmed: root.deleteClicked(String((root.eventData && root.eventData.id) || ""))
     }
   }
 }

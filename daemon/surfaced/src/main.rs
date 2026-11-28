@@ -1,11 +1,13 @@
 //! surfaced: the background daemon for Surface accessories on Omarchy.
 //!
 //! It owns the config, generates `~/.config/hypr/surface.lua`, serves the
-//! socket API, publishes connected devices, and runs the Dial engine.
+//! socket API, publishes connected devices, runs the Dial engine, and turns
+//! the pen side button into a right click.
 
 mod dial;
 mod hypr;
 mod server;
+mod side_button;
 mod state;
 mod tilt;
 mod watch;
@@ -42,7 +44,7 @@ async fn run() -> Result<()> {
     }
 
     let socket_path = paths::socket();
-    let listener = server::bind(&socket_path)?;
+    let (listener, _socket_lock) = server::bind(&socket_path)?;
     let (events, _) = broadcast::channel(32);
     let overlays = Arc::new(AtomicUsize::new(0));
     let dial = dial::spawn(&state.config.dial, events.clone(), overlays.clone())?;
@@ -57,6 +59,7 @@ async fn run() -> Result<()> {
     });
     let dial_focus = dial.clone();
     hypr::spawn_focus_watch(move |class| dial_focus.focus_changed(class));
+    let side_button = side_button::spawn(&state.config.pen);
     let shared = Arc::new(server::Shared {
         state: Mutex::new(state),
         events,
@@ -64,6 +67,7 @@ async fn run() -> Result<()> {
         dial,
         overlays,
         tilt: tilt::spawn(),
+        side_button,
     });
     eprintln!("surfaced {VERSION}: listening on {}", socket_path.display());
 
@@ -76,9 +80,19 @@ async fn run() -> Result<()> {
             _ = hangup.recv() => {
                 // SIGHUP: read the config file again, without the hook step.
                 let mut state = shared.state.lock().await;
-                match state::State::load().and_then(|fresh| { *state = fresh; state.sync() }) {
-                    Ok(_) => {
+                let reload = tokio::task::block_in_place(|| {
+                    let fresh = state::State::load()?;
+                    let applied = fresh.sync()?;
+                    Ok::<_, anyhow::Error>((fresh, applied))
+                });
+                match reload {
+                    Ok((fresh, applied)) => {
+                        for warning in &applied.warnings {
+                            eprintln!("surfaced: reload: {warning}");
+                        }
+                        *state = fresh;
                         shared.dial.configure(&state.config.dial);
+                        shared.side_button.configure(&state.config.pen);
                         // Clients (the panel) show the file as it is now.
                         let _ = shared.events.send(surface_core::protocol::Event {
                             event: "config".into(),

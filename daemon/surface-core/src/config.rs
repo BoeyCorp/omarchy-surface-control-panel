@@ -72,6 +72,9 @@ pub struct Pen {
     pub active_area_size: [f64; 2],
     pub active_area_position: [f64; 2],
     pub top_button: TopButton,
+    /// The side (barrel) button: surfaced turns a press into a right click,
+    /// for apps that do not read pen buttons.
+    pub side_button: SideButton,
 }
 
 impl Default for Pen {
@@ -83,8 +86,18 @@ impl Default for Pen {
             active_area_size: [0.0, 0.0],
             active_area_position: [0.0, 0.0],
             top_button: TopButton::default(),
+            side_button: SideButton::RightClick,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SideButton {
+    /// The pen's own button event only (apps that read pen buttons).
+    None,
+    /// Also a right mouse click at the pointer.
+    RightClick,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -318,6 +331,9 @@ impl Config {
             CONFIG_VERSION
         }
         let found = toml::from_str::<VersionOnly>(text)?.version;
+        if found == 0 {
+            return Err(invalid("version", "must be 1 or more"));
+        }
         if found > CONFIG_VERSION {
             return Err(ConfigError::TooNew { found });
         }
@@ -331,6 +347,9 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.version == 0 {
+            return Err(invalid("version", "must be 1 or more"));
+        }
         let pen = &self.pen;
         if pen.transform > 7 {
             return Err(invalid("pen.transform", "must be 0-7"));
@@ -351,6 +370,12 @@ impl Config {
             ("double_click", &pen.top_button.double_click),
             ("hold", &pen.top_button.hold),
         ] {
+            if button.command.contains('\0') {
+                return Err(invalid(
+                    &format!("pen.top_button.{name}.command"),
+                    "must not contain NUL characters",
+                ));
+            }
             if button.action == ActionKind::Command && button.command.trim().is_empty() {
                 return Err(ConfigError::Invalid(format!(
                     "pen.top_button.{name}: action is `command`, but `pen.top_button.{name}.command` is empty"
@@ -420,6 +445,18 @@ impl Config {
         let custom_in_use = dial.modes.contains(&DialMode::Custom)
             || (dial.app_modes && dial.app_rules.iter().any(|r| r.mode == DialMode::Custom));
         let custom = &dial.custom;
+        for (name, cmd) in [
+            ("clockwise", &custom.clockwise),
+            ("counterclockwise", &custom.counterclockwise),
+            ("press", &custom.press),
+        ] {
+            if cmd.contains('\0') {
+                return Err(invalid(
+                    &format!("dial.custom.{name}"),
+                    "must not contain NUL characters",
+                ));
+            }
+        }
         if custom_in_use
             && [&custom.clockwise, &custom.counterclockwise, &custom.press]
                 .iter()
@@ -453,8 +490,8 @@ impl Config {
 
     /// Return a copy of the config with one setting changed and validated.
     ///
-    /// If the current value is a string, any new value is used as its text,
-    /// so `set pen.output 1` names a monitor "1" and is not a type error.
+    /// If the current value is a string, a number or boolean is used as its
+    /// text, so `set pen.output 1` names a monitor "1" and is not a type error.
     pub fn with_path(&self, path: &str, value: Value) -> Result<Config, ConfigError> {
         if path == "version" {
             return Err(invalid("version", "is read-only"));
@@ -482,7 +519,9 @@ impl Config {
         }
         *slot = match (&*slot, value) {
             (Value::String(_), Value::String(s)) => Value::String(s),
-            (Value::String(_), other) => Value::String(other.to_string()),
+            (Value::String(_), Value::Number(n)) => Value::String(n.to_string()),
+            (Value::String(_), Value::Bool(b)) => Value::String(b.to_string()),
+            (Value::String(_), _) => return Err(invalid(path, "expected a string")),
             (_, other) => other,
         };
         let config: Config =
@@ -581,6 +620,20 @@ mod tests {
             .with_path("pen.top_button.hold.action", json!("omarchy-menu"))
             .unwrap();
         assert_eq!(config.pen.top_button.hold.action, ActionKind::OmarchyMenu);
+    }
+
+    #[test]
+    fn side_button_defaults_to_right_click() {
+        assert_eq!(Config::default().pen.side_button, SideButton::RightClick);
+        let config = Config::default()
+            .with_path("pen.side_button", json!("none"))
+            .unwrap();
+        assert_eq!(config.pen.side_button, SideButton::None);
+        assert!(
+            Config::default()
+                .with_path("pen.side_button", json!("left-click"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -718,5 +771,69 @@ mod tests {
                 json!([{ "class": "x", "mode": "custom" }]),
             );
         assert!(custom.is_err());
+    }
+
+    #[test]
+    fn version_zero_is_rejected() {
+        assert!(matches!(
+            Config::from_toml("version = 0"),
+            Err(ConfigError::InvalidValue { ref path, .. }) if path == "version"
+        ));
+    }
+
+    #[test]
+    fn nul_characters_in_commands_are_rejected() {
+        let config = Config::default();
+        assert!(
+            config
+                .with_path("pen.top_button.click.command", json!("echo\0hi"))
+                .is_err()
+        );
+        assert!(
+            config
+                .with_path("pen.top_button.double_click.command", json!("a\0b"))
+                .is_err()
+        );
+        assert!(
+            config
+                .with_path("pen.top_button.hold.command", json!("\0"))
+                .is_err()
+        );
+        assert!(
+            config
+                .with_path("dial.custom.clockwise", json!("vol\0up"))
+                .is_err()
+        );
+        assert!(
+            config
+                .with_path("dial.custom.counterclockwise", json!("vol\0down"))
+                .is_err()
+        );
+        assert!(
+            config
+                .with_path("dial.custom.press", json!("mute\0"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn non_scalar_json_into_string_field_is_rejected() {
+        let config = Config::default();
+        assert!(config.with_path("pen.output", json!(null)).is_err());
+        assert!(config.with_path("pen.output", json!(["eDP-1"])).is_err());
+        assert!(
+            config
+                .with_path("pen.output", json!({ "name": "eDP-1" }))
+                .is_err()
+        );
+        // Numbers and booleans still coerce into string fields.
+        assert_eq!(
+            config
+                .with_path("pen.output", json!(true))
+                .unwrap()
+                .pen
+                .output,
+            "true"
+        );
     }
 }

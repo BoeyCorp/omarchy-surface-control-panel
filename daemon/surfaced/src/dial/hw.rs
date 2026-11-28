@@ -1,5 +1,5 @@
 //! Raw device access: the Dial event node (evdev), the Dial hidraw node, and a
-//! uinput wheel for the scroll mode. The HID report layout is in
+//! uinput mouse (the Dial scroll mode, the pen side button). The HID report layout is in
 //! `docs/phase0-results.md`.
 
 use std::fs::{File, OpenOptions};
@@ -18,7 +18,7 @@ const REL_HWHEEL: u16 = 0x06;
 const REL_WHEEL: u16 = 0x08;
 const REL_WHEEL_HI_RES: u16 = 0x0b;
 const BTN_LEFT: u16 = 0x110;
-const BTN_RIGHT: u16 = 0x111;
+pub const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
 const BUS_VIRTUAL: u16 = 0x06;
 
@@ -171,14 +171,21 @@ struct UinputSetup {
     ff_effects_max: u32,
 }
 
-/// A virtual mouse that only scrolls. libinput needs the X/Y axes and the
-/// buttons to treat it as a pointer, so it has them, but never sends them.
+/// A virtual mouse that scrolls (the Dial) or clicks (the pen side button).
+/// It never moves: libinput needs the X/Y axes to treat it as a pointer, so
+/// it has them, but never sends them.
 pub struct Wheel {
     file: File,
 }
 
 impl Wheel {
+    /// The Dial scroll wheel.
     pub fn create() -> io::Result<Self> {
+        Self::create_named(b"omarchy-surface Dial wheel", 0x091b)
+    }
+
+    /// A virtual mouse with this name (at most 79 bytes) and product ID.
+    pub fn create_named(name: &[u8], product: u16) -> io::Result<Self> {
         let file = OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -195,13 +202,13 @@ impl Wheel {
         let mut setup = UinputSetup {
             bustype: BUS_VIRTUAL,
             vendor: 0x045e,
-            product: 0x091b,
+            product,
             version: 1,
             name: [0; 80],
             ff_effects_max: 0,
         };
-        let name = b"omarchy-surface Dial wheel";
-        setup.name[..name.len()].copy_from_slice(name);
+        let len = name.len().min(setup.name.len() - 1);
+        setup.name[..len].copy_from_slice(&name[..len]);
         ioctl(
             fd,
             UI_DEV_SETUP,
@@ -215,7 +222,16 @@ impl Wheel {
     pub fn scroll(&mut self, clicks: i32) -> io::Result<()> {
         let events = [
             input_event(EV_REL, REL_WHEEL, clicks),
-            input_event(EV_REL, REL_WHEEL_HI_RES, clicks * 120),
+            input_event(EV_REL, REL_WHEEL_HI_RES, clicks.saturating_mul(120)),
+            input_event(EV_SYN, 0, 0),
+        ];
+        self.file.write_all(as_bytes(&events))
+    }
+
+    /// Press (`down`) or release a mouse button, for example `BTN_RIGHT`.
+    pub fn button(&mut self, code: u16, down: bool) -> io::Result<()> {
+        let events = [
+            input_event(EV_KEY, code, i32::from(down)),
             input_event(EV_SYN, 0, 0),
         ];
         self.file.write_all(as_bytes(&events))

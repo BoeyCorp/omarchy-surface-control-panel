@@ -98,3 +98,37 @@ test("the list of boards: add, rename, remove, select", () => {
   for (let i = 0; i < 20; i++) full = M.addBoard(full)
   assert.equal(plain(full).boards.length, 12)
 })
+
+test("undo stack is capped at MAX_UNDO (60)", () => {
+  let h = M.emptyHistory([])
+  for (let i = 0; i < 75; i++) h = M.addItem(h, pen(1))
+  assert.equal(h.items.length, 75)
+  assert.equal(h.undo.length, 60)
+  h = M.clearAll(h)
+  assert.equal(h.undo.length, 60)
+})
+
+test("board IDs are monotonic and never reused after deletion", () => {
+  let idx = plain(M.normalizeIndex(null))
+  idx = plain(M.addBoard(idx)) // board-2
+  assert.equal(idx.active, "board-2")
+  assert.equal(idx.nextId, 3)
+  idx = plain(M.removeBoard(idx, "board-2"))
+  assert.equal(idx.nextId, 3)
+  idx = plain(M.addBoard(idx))
+  assert.equal(idx.active, "board-3")
+  assert.deepEqual(idx.boards.map(b => b.id), ["board-1", "board-3"])
+  assert.equal(idx.nextId, 4)
+})
+
+test("parseBoard enforces stroke point width bounds (0 < w <= 500)", () => {
+  const raw = JSON.stringify({
+    items: [
+      { tool: "pen", color: "#fff", points: [[0, 0, 0], [1, 1, -2], [2, 2, 501], [3, 3, 500], [4, 4, 0.5]] },
+      { tool: "pen", color: "#fff", points: [[0, 0, 0], [1, 1, 999]] },
+    ]
+  })
+  const parsed = plain(M.parseBoard(raw))
+  assert.equal(parsed.items.length, 1)
+  assert.deepEqual(parsed.items[0].points, [[3, 3, 500], [4, 4, 0.5]])
+})

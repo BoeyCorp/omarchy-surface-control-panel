@@ -4,12 +4,25 @@
 //! mode into one command.
 
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 use surface_core::config::{Dial, DialMode};
 
 use super::hw::Wheel;
 use crate::hypr;
+
+/// Maximum concurrent `DialMode::Custom` command threads.
+const MAX_CUSTOM_CONCURRENT: usize = 4;
+static ACTIVE_CUSTOM: AtomicUsize = AtomicUsize::new(0);
+
+struct CustomGuard;
+
+impl Drop for CustomGuard {
+    fn drop(&mut self) {
+        ACTIVE_CUSTOM.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub enum Job {
     Config(Dial),
@@ -40,7 +53,7 @@ fn merge(jobs: Vec<Job>) -> Vec<Job> {
         ) = (merged.last_mut(), &job)
             && mode == next_mode
         {
-            *steps += next_steps;
+            *steps = steps.saturating_add(*next_steps);
             continue;
         }
         merged.push(job);
@@ -97,14 +110,14 @@ impl Worker {
 
     fn rotate(&mut self, mode: DialMode, steps: i32) {
         let clockwise = steps > 0;
-        let count = steps.abs();
+        let count = steps.saturating_abs();
         match mode {
             DialMode::Volume => {
-                let delta = steps * i32::from(self.config.volume_step);
+                let delta = steps.saturating_mul(i32::from(self.config.volume_step));
                 exec("omarchy-audio-output-volume", &[&format!("{delta:+}")]);
             }
             DialMode::Brightness => {
-                let amount = count * i32::from(self.config.brightness_step);
+                let amount = count.saturating_mul(i32::from(self.config.brightness_step));
                 let arg = if clockwise {
                     format!("+{amount}%")
                 } else {
@@ -114,7 +127,11 @@ impl Worker {
             }
             DialMode::Scroll => {
                 // Clockwise scrolls down, as on Windows.
-                self.scroll(-steps * i32::from(self.config.scroll_lines));
+                self.scroll(
+                    steps
+                        .saturating_neg()
+                        .saturating_mul(i32::from(self.config.scroll_lines)),
+                );
             }
             DialMode::Zoom => hypr_lua(
                 "eval",
@@ -201,14 +218,28 @@ fn exec(program: &str, args: &[&str]) {
 
 /// Run a custom command from the config in its own thread, `repeat` times
 /// in order. The action thread does not wait: a slow command (or one that
-/// opens a window and stays) must not freeze the Dial.
+/// opens a window and stays) must not freeze the Dial. Bounded to
+/// `MAX_CUSTOM_CONCURRENT` concurrent threads.
 fn shell_detached(command: String, repeat: i32) {
     if command.trim().is_empty() || repeat <= 0 {
         return;
     }
+    let acquired = ACTIVE_CUSTOM
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_CUSTOM_CONCURRENT).then_some(n + 1)
+        })
+        .is_ok();
+    if !acquired {
+        eprintln!(
+            "surfaced: dial: custom command dropped (already {MAX_CUSTOM_CONCURRENT} running)"
+        );
+        return;
+    }
+    let guard = CustomGuard;
     let spawned = std::thread::Builder::new()
         .name("dial-custom".into())
         .spawn(move || {
+            let _guard = guard;
             for _ in 0..repeat {
                 exec("sh", &["-c", &command]);
             }

@@ -31,19 +31,38 @@ test("touch monitor options name the empty value", () => {
   assert.deepEqual(plain(options[0]), { value: "", label: "Automatic" })
 })
 
-test("accessory state combines input devices and BlueZ", () => {
-  const inputs = [{ kind: "pen", name: "Surface Pen Keyboard", devnode: "/dev/input/event262" }]
-  const bt = [
-    { name: "Surface Pen", paired: true, connected: false, batteryAvailable: true, battery: 0.22 },
+test("accessory state uses BlueZ only and gates battery on connected > 0", () => {
+  // An input device stays after the Bluetooth link sleeps: it does not count.
+  const inputs = [
+    { kind: "pen", name: "Surface Pen Keyboard", devnode: "/dev/input/event262" },
+    { kind: "dial", name: "Surface Dial System Multi Axis", devnode: "/dev/input/event31" },
+  ]
+  const btConnected = [
+    { name: "Surface Pen", paired: true, connected: true, batteryAvailable: true, battery: 0.22 },
     { name: "Surface Dial", paired: true, connected: false, batteryAvailable: false, battery: 0 },
     { name: "MX Master 3", paired: true, connected: true, batteryAvailable: true, battery: 0.5 },
   ]
-  const pen = Model.accessoryState("pen", inputs, bt)
+  const pen = Model.accessoryState("pen", inputs, btConnected)
   assert.deepEqual(plain(pen), { kind: "pen", name: "Surface Pen", paired: true, awake: true, battery: 22 })
   assert.equal(Model.stateText(pen), "Connected · 22%")
-  const dial = Model.accessoryState("dial", inputs, bt)
+  const dial = Model.accessoryState("dial", inputs, btConnected)
   assert.equal(Model.stateText(dial), "Asleep")
   assert.equal(Model.heroMeta(true, pen, dial), "Pen 22% · Dial asleep")
+
+  // Asleep pen reporting stale batteryAvailable=true and battery=0 must NOT report 0% or trigger low battery.
+  const asleepZero = Model.accessoryState("pen", inputs, [
+    { name: "Surface Pen", paired: true, connected: false, batteryAvailable: true, battery: 0 },
+  ])
+  assert.deepEqual(plain(asleepZero), { kind: "pen", name: "Surface Pen", paired: true, awake: false, battery: -1 })
+  assert.equal(Model.isLow(asleepZero, 20), false)
+  assert.equal(Model.stateText(asleepZero), "Asleep")
+
+  // Connected pen reporting 0% (uninitialized GATT reading) also stays -1.
+  const connectedZero = Model.accessoryState("pen", inputs, [
+    { name: "Surface Pen", paired: true, connected: true, batteryAvailable: true, battery: 0 },
+  ])
+  assert.equal(connectedZero.battery, -1)
+  assert.equal(Model.isLow(connectedZero, 20), false)
 })
 
 test("an unpaired BlueZ record does not count", () => {
@@ -206,7 +225,7 @@ test("daemon problem names the fix", () => {
     ["omarchy-launch-floating-terminal-with-presentation", "/p/packaging/install-local.sh"])
 })
 
-test("accessoryList merges UPower and BlueZ, marks awake accessories, and sorts connected first", () => {
+test("accessoryList merges UPower and BlueZ and sorts connected first", () => {
   const upower = [
     { type: 2, isLaptopBattery: true, model: "BAT1", percentage: 0.8 },
     { type: 1, model: "AC" },
@@ -221,13 +240,13 @@ test("accessoryList merges UPower and BlueZ, marks awake accessories, and sorts 
     { name: "Renamed Dial", address: "EE", paired: true, connected: false },
   ]
   const ids = { EE: { vendor: "045E", product: "091B" } }
-  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { pen: true }, ids)
+  const list = Model.accessoryList(upower, bt, { "bt:BB": 1000 }, { dial: true }, ids)
   // Only Surface accessories: by name, or by a known Surface product ID.
   assert.deepEqual(plain(list.map((a) => [a.name, a.source, a.connected, a.battery])), [
     ["Surface Arc Mouse", "UPower", true, 40],
     ["Surface Dial", "Bluetooth", true, 97],
-    ["Surface Pen", "Bluetooth", true, -1],
     ["Renamed Dial", "Bluetooth", false, -1],
+    ["Surface Pen", "Bluetooth", false, -1],
   ])
   assert.equal(list[1].updated, 1000)
 })
@@ -352,4 +371,99 @@ test("pressureWidth and tiltWidth take the calibration values", () => {
   assert.equal(Model.tiltWidth(8, 30, 2, 30, 0), 24) // start 0, full shade at 30 degrees
   assert.equal(Model.tiltWidth(8, 15, 2, 30, 0), 16)
   assert.equal(Model.tiltWidth(8, 45, 2, 60, 50), 8)  // below the start angle
+})
+
+test("third-party Surface pens count as pens", () => {
+  assert.equal(Model.accessoryKind("Pen for Surface"), "pen")
+  assert.equal(Model.accessoryKind("Stylus Pen for Surface Pro"), "pen")
+  assert.equal(Model.accessoryKind("Surface Headphones"), "")
+  assert.equal(Model.accessoryKind("Apple Pencil"), "")
+  assert.equal(Model.isSurfaceAccessory("Pen for Surface", { vendor: "05AC", product: "022C" }), true)
+  assert.deepEqual(plain(Model.accessoryArt("Pen for Surface", { vendor: "05AC", product: "022C" })),
+    { art: "pen", model: "Third-party pen" })
+})
+
+test("accessoryState picks the connected pen of two", () => {
+  const bt = [
+    { name: "Surface Pen", paired: true, connected: false },
+    { name: "Pen for Surface", paired: true, connected: true, batteryAvailable: true, battery: 0.7 }
+  ]
+  const pen = Model.accessoryState("pen", [], bt)
+  assert.equal(pen.name, "Pen for Surface")
+  assert.equal(pen.awake, true)
+  assert.equal(pen.battery, 70)
+  // With no pen connected, the first paired pen, asleep (surfaced's input
+  // devices do not count for pens).
+  const idle = Model.accessoryState("pen", [{ kind: "pen" }],
+    [{ name: "Surface Pen", paired: true }, { name: "Pen for Surface", paired: true }])
+  assert.equal(idle.name, "Surface Pen")
+  assert.equal(idle.awake, false)
+})
+
+test("accessoryList shows a third-party pen, and pens use the BlueZ state only", () => {
+  const bt = [
+    { name: "Surface Pen", address: "AA", paired: true, connected: false },
+    { name: "Pen for Surface", address: "BB", paired: true, connected: false }
+  ]
+  const list = Model.accessoryList([], bt, null, { pen: true, dial: true }, null)
+  const byName = Object.fromEntries(list.map(a => [a.name, a]))
+  assert.equal(byName["Surface Pen"].connected, false)
+  assert.equal(byName["Pen for Surface"].connected, false)
+  assert.equal(byName["Pen for Surface"].art, "pen")
+  assert.equal(Model.accessoryPage(byName["Pen for Surface"].art), "pen")
+})
+
+test("an idle pen shows Asleep and its last battery level", () => {
+  const bt = [{ name: "Pen for Surface", address: "BB", paired: true, connected: false }]
+  const [pen] = Model.accessoryList([], bt, { "battery:pen for surface": 100 }, null, null)
+  assert.equal(pen.lastBattery, 100)
+  assert.equal(Model.accessoryStatus(pen), "Asleep")
+  assert.equal(Model.accessoryStatus({ battery: 80, connected: false }), "80%")
+  assert.equal(Model.accessoryStatus({ battery: -1, connected: true }), "Connected")
+  assert.equal(Model.accessoryList([], bt, null, null, null)[0].lastBattery, -1)
+})
+
+test("accessoryList validates seen battery values and includes lastBattery on UPower entries", () => {
+  const upower = [{ type: 5, isPresent: true, model: "Surface Arc Mouse", nativePath: "hid_1", percentage: 0.45 }]
+  const bt = [{ name: "Surface Pen", address: "AA", paired: true, connected: false }]
+  for (const bad of [null, "", "50", NaN, Infinity, -5, undefined]) {
+    const list = Model.accessoryList(upower, bt, { "battery:surface pen": bad, "battery:surface arc mouse": bad })
+    const pen = list.find(a => a.name === "Surface Pen")
+    const mouse = list.find(a => a.name === "Surface Arc Mouse")
+    assert.equal(pen.lastBattery, -1)
+    assert.equal(mouse.lastBattery, -1)
+  }
+  const withSeen = Model.accessoryList(upower, bt, { "battery:surface arc mouse": 45 })
+  assert.equal(withSeen.find(a => a.name === "Surface Arc Mouse").lastBattery, 45)
+})
+
+test("pressureWidth handles NaN pressure and minRatio=0 clamping", () => {
+  assert.equal(Model.pressureWidth(10, NaN, 1), 5.5) // fallback pressure 0.5 with default minRatio 0.1
+  assert.equal(Model.pressureWidth(10, undefined, 1), 5.5)
+  assert.equal(Model.pressureWidth(10, null, 1), 5.5)
+  assert.equal(Model.pressureWidth(50, 0, 1, 0), 1) // minRatio 0 clamps to 0.02 (not 0.1)
+  assert.equal(Model.pressureWidth(50, 0, 1, -0.5), 1)
+})
+
+test("menuLayout and visibleArc never produce a negative step on tiny screens", () => {
+  const arc = Model.visibleArc(10, 10, 100, 80, 80, 20)
+  assert.equal(arc.length, 0)
+  const layout = Model.menuLayout({ x: 10, y: 10 }, 300, 80, 80, 20, 6, 100, 20)
+  assert.ok(layout.step > 0, `expected positive step, got ${layout.step}`)
+  assert.equal(layout.arc, false)
+})
+
+test("touchCommand rejects null settings and unknown keys and supports explicit value", () => {
+  assert.equal(Model.touchCommand(null, "touchscreen"), null)
+  assert.equal(Model.touchCommand(undefined, "touchscreen"), null)
+  assert.equal(Model.touchCommand({ touchscreen: true }, "unknown_key"), null)
+  assert.deepEqual(
+    plain(Model.touchCommand({ touchscreen: true, disable_on_palm: false, disable_on_stylus: false }, "touchscreen", true)).slice(2).join(" "),
+    "set --touchscreen on --palm off --stylus off"
+  )
+})
+
+test("sanitizeText strips control characters and escapes markup", () => {
+  assert.equal(Model.sanitizeText("Surface\x00 Pen\n <Pro> & Co\x7f"), "Surface Pen &lt;Pro&gt; &amp; Co")
+  assert.equal(Model.sanitizeText(null), "")
 })

@@ -6,9 +6,10 @@ Supports:
    (https://outlook.office.com/api/v2.0/me/calendarview & /me/events)
 2. Live Omaoutlook (/run/user/$UID/omaoutlook/status.json & calendar.json) & Omateams status
 3. Microsoft 365 Published ICS feed URL (--ics-url or ~/.config/omarchy/surface-panel/m365.json)
-   with RFC 5545 line unfolding, UTC/local datetime parsing, WEEKLY/DAILY recurrence with BYDAY,
-   EXDATE exclusions, all-day events (VALUE=DATE), ORGANIZER parsing, BUSYSTATUS mapping,
-   and automatic Microsoft Teams, Zoom, and Google Meet meeting URL extraction.
+   with RFC 5545 line unfolding, UTC/local datetime parsing, DAILY/WEEKLY/MONTHLY/YEARLY
+   recurrence with BYDAY/BYMONTH/BYMONTHDAY/BYSETPOS/WKST, DURATION, EXDATE exclusions,
+   all-day events (VALUE=DATE), ORGANIZER parsing, BUSYSTATUS mapping, and automatic
+   Microsoft Teams, Zoom, and Google Meet meeting URL extraction.
 4. Touch-friendly clipboard ICS pasting (--paste-ics-from-clipboard via wl-paste).
 5. Local quick-events & reminders stored in ~/.local/state/omarchy/surface-panel/events.json
    (with --add-title / --add-offset-min / --add-duration-min and --delete-local-id).
@@ -17,23 +18,33 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import atexit
 import concurrent.futures
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import html
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from zoneinfo import ZoneInfo
+
+# ---------- constants ----------
 
 # Meeting join URL patterns: Microsoft Teams, Zoom, Google Meet
 MEETING_URL_PATTERNS = [
@@ -52,7 +63,46 @@ MEETING_URL_PATTERNS = [
 ]
 
 WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+VALID_BUSY_STATUSES = frozenset({"FREE", "TENTATIVE", "BUSY", "OOF"})
 
+# HTTP safety bounds
+MAX_ICS_BYTES = 10 * 1024 * 1024
+MAX_API_PAGE_BYTES = 8 * 1024 * 1024
+HTTP_CHUNK_BYTES = 65536
+MAX_ICS_REDIRECTS = 5
+ICS_HTTP_TIMEOUT = 8.0
+M365_HTTP_TIMEOUT = 8.0
+M365_CREATE_TIMEOUT = 6.0
+
+# LevelDB / Snappy safety bounds
+LEVELDB_TABLE_MAGIC = b"\x57\xfb\x80\x8b\x24\x75\x47\xdb"
+MAX_LEVELDB_FILE_BYTES = 16 * 1024 * 1024
+MAX_SNAPPY_OUT_BYTES = 4 * 1024 * 1024
+
+M365_PAGE_SIZE = 250
+M365_MAX_PAGES = 12
+
+# Safety limits for RRULE expansion
+MAX_OCCURRENCES = 400
+MAX_RRULE_STEPS = 12000
+
+_CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_ICS_UNESCAPE_RE = re.compile(r"\\([nN,;\\])")
+_ICS_DURATION_RE = re.compile(
+    r"^(?P<sign>[+-])?P(?:"
+    r"(?P<weeks>\d+)W"
+    r"|(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?"
+    r")$",
+    re.IGNORECASE,
+)
+
+# Capture original urlopen so production uses hardened openers while tests that
+# patch urllib.request.urlopen continue to intercept network calls cleanly.
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+# ---------- XDG paths & private file I/O ----------
 
 def runtime_dir() -> Path:
     xdg = os.environ.get("XDG_RUNTIME_DIR")
@@ -89,7 +139,8 @@ def private_dir(path: Path) -> Path:
     here: event bodies, attendees, meeting links, and the secret ICS URL."""
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
-        path.chmod(0o700)
+        if not path.is_symlink():
+            path.chmod(0o700)
     except OSError:
         pass
     return path
@@ -115,7 +166,7 @@ def write_private(path: Path, text: str) -> None:
 
 def tighten_private_files() -> None:
     """Make the files that older versions wrote with the umask (often 0644)
-    private: each one is rewritten only on its next change."""
+    private: each one is rewritten only on its next change. Skips symlinks."""
     for path in (
         cache_dir() / "m365_omaoutlook_events.json",
         cache_dir() / "m365.ics",
@@ -123,12 +174,29 @@ def tighten_private_files() -> None:
         state_dir() / "events.json",
     ):
         try:
-            if path.parent.is_dir():
+            if not path.parent.is_symlink() and path.parent.is_dir():
                 path.parent.chmod(0o700)
-            if path.is_file() and path.stat().st_mode & 0o077:
+            if not path.is_symlink() and path.is_file() and path.stat().st_mode & 0o077:
                 path.chmod(0o600)
         except OSError:
             pass
+
+
+@contextlib.contextmanager
+def _local_events_lock(events_file: Path) -> Iterator[None]:
+    """Exclusive advisory lock protecting read-modify-write on events.json."""
+    private_dir(events_file.parent)
+    lock_path = events_file.with_suffix(".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        with os.fdopen(fd, "r+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    except BaseException:
+        raise
 
 
 def read_json_safe(path: Path) -> dict[str, Any]:
@@ -164,7 +232,172 @@ def read_omaoutlook_status() -> dict[str, Any]:
     }
 
 
-def snappy_decompress(data: bytes) -> bytes:
+# ---------- HTTP security, redirect handlers & bounded reading ----------
+
+def _is_public_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return not (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_reserved
+        or addr.is_multicast
+        or addr.is_unspecified
+    )
+
+
+def validate_ics_url(raw_url: str, *, allow_empty: bool = False) -> tuple[str, str]:
+    """Validate an ICS feed URL (allowing https:// or webcal://, no control chars
+    or internal whitespace). Returns (normalized_https_url, error_message)."""
+    if raw_url is None:
+        return ("", "") if allow_empty else ("", "the ICS URL must start with https://")
+    text = str(raw_url)
+    if _CONTROL_CHAR_RE.search(text):
+        return "", "the ICS URL contains control characters"
+    trimmed = text.strip()
+    if not trimmed:
+        return ("", "") if allow_empty else ("", "the ICS URL must start with https://")
+    if any(ch.isspace() for ch in trimmed):
+        return "", "the ICS URL must not contain whitespace"
+
+    normalized = trimmed
+    if normalized.lower().startswith("webcal://"):
+        normalized = "https://" + normalized[len("webcal://") :]
+
+    try:
+        parsed = urllib.parse.urlsplit(normalized)
+        _ = parsed.port
+    except ValueError:
+        return "", "the ICS URL is not valid"
+
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return "", "the ICS URL must start with https://"
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return "", "the ICS URL must not contain credentials"
+
+    host = parsed.hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return "", "the ICS URL host is not allowed"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not _is_public_ip(ip):
+        return "", "the ICS URL points to a non-public address"
+
+    return normalized, ""
+
+
+def _validate_ics_remote_target(url: str, *, resolve_dns: bool = True) -> None:
+    """Validate an HTTPS ICS target (or redirect target), optionally resolving DNS
+    to block loopback/private/link-local/reserved IPs."""
+    normalized, err = validate_ics_url(url, allow_empty=False)
+    if err or normalized != url:
+        raise ValueError(err or "invalid HTTPS URL")
+    if not resolve_dns:
+        return
+    parsed = urllib.parse.urlsplit(normalized)
+    host = parsed.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        # Already validated as public IP literal above.
+        return
+    except ValueError:
+        pass
+    port = parsed.port or 443
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"could not resolve host {host}: {exc}") from exc
+    if not infos:
+        raise ValueError(f"could not resolve host {host}")
+    for info in infos:
+        ip_str = info[4][0]
+        # Strip IPv6 scope ID if present (e.g. fe80::1%eth0)
+        ip_str = ip_str.split("%", 1)[0]
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise ValueError(f"invalid resolved IP {ip_str!r}") from exc
+        if not _is_public_ip(addr):
+            raise ValueError(f"blocked redirect/target to non-public address {addr}")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disallow HTTP redirects completely so Authorization headers are never leaked."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"redirect disallowed ({code})", headers, fp
+        )
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow bounded HTTPS-only redirects to public hosts only."""
+
+    def __init__(self, max_redirects: int = MAX_ICS_REDIRECTS) -> None:
+        self.max_redirects = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        hops = getattr(req, "_redirect_hops", 0) + 1
+        if hops > self.max_redirects:
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"too many redirects (>{self.max_redirects})", headers, fp
+            )
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            _validate_ics_remote_target(target, resolve_dns=True)
+        except ValueError as exc:
+            raise urllib.error.URLError(f"redirect blocked: {exc}") from exc
+        next_req = super().redirect_request(req, fp, code, msg, headers, target)
+        if next_req is not None:
+            next_req._redirect_hops = hops  # type: ignore[attr-defined]
+        return next_req
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_SAFE_ICS_OPENER = urllib.request.build_opener(_SafeHttpsRedirectHandler(MAX_ICS_REDIRECTS))
+
+
+def _open_url(req: urllib.request.Request, opener: urllib.request.OpenerDirector, timeout: float) -> Any:
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return opener.open(req, timeout=timeout)
+
+
+def _read_bounded(resp: Any, max_bytes: int, deadline: float) -> bytes:
+    """Read an HTTP response in bounded chunks with a monotonic wall-clock deadline."""
+    headers = getattr(resp, "headers", None)
+    if headers is not None and hasattr(headers, "get"):
+        cl = headers.get("Content-Length")
+        if isinstance(cl, (str, bytes, int)):
+            try:
+                if int(cl) > max_bytes:
+                    raise ValueError(f"response exceeded {max_bytes} bytes")
+            except ValueError as exc:
+                if "exceeded" in str(exc):
+                    raise
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError("HTTP response read exceeded deadline")
+        to_read = min(HTTP_CHUNK_BYTES, max_bytes - total + 1)
+        chunk = resp.read(to_read)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"response exceeded {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+# ---------- LevelDB / Snappy session reader ----------
+
+def snappy_decompress(data: bytes, max_out: int = MAX_SNAPPY_OUT_BYTES) -> bytes:
     """Pure-Python Snappy block decompressor for reading LevelDB table blocks."""
     pos, n, shift, ulen = 0, len(data), 0, 0
     while pos < n:
@@ -174,6 +407,10 @@ def snappy_decompress(data: bytes) -> bytes:
         if not (b & 0x80):
             break
         shift += 7
+        if shift > 35:
+            return b""
+    if ulen > max_out:
+        return b""
     out = bytearray()
     while pos < n and len(out) < ulen:
         tag = data[pos]
@@ -187,6 +424,8 @@ def snappy_decompress(data: bytes) -> bytes:
                     break
                 length = int.from_bytes(data[pos : pos + extra], "little") + 1
                 pos += extra
+            if pos + length > n or len(out) + length > max_out:
+                break
             out.extend(data[pos : pos + length])
             pos += length
         else:
@@ -208,7 +447,7 @@ def snappy_decompress(data: bytes) -> bytes:
                 length = (tag >> 2) + 1
                 offset = int.from_bytes(data[pos : pos + 4], "little")
                 pos += 4
-            if offset <= 0 or offset > len(out):
+            if offset <= 0 or offset > len(out) or len(out) + length > max_out:
                 break
             for _ in range(length):
                 out.append(out[-offset])
@@ -225,51 +464,65 @@ def _read_varint(buf: bytes, idx: int) -> tuple[int, int]:
         if not (b & 0x80):
             break
         shift += 7
+        if shift > 63:
+            break
     return val, idx
 
 
 def read_leveldb_strings(ldb_dir: Path) -> str:
-    """Reads text records from a LevelDB directory (.ldb and .log files)."""
-    if not ldb_dir.is_dir():
+    """Reads text records from a LevelDB directory (.ldb, .sst, and .log files)."""
+    if ldb_dir.is_symlink() or not ldb_dir.is_dir():
         return ""
     parts: list[str] = []
     for f in sorted(ldb_dir.iterdir()):
-        if not f.is_file() or f.suffix not in (".ldb", ".sst", ".log"):
+        if f.is_symlink() or not f.is_file() or f.suffix not in (".ldb", ".sst", ".log"):
             continue
         try:
+            if f.stat().st_size > MAX_LEVELDB_FILE_BYTES:
+                continue
             raw = f.read_bytes()
         except Exception:
             continue
         parts.append(raw.decode("utf-8", errors="ignore"))
-        if f.suffix in (".ldb", ".sst") and len(raw) > 48:
+        if f.suffix in (".ldb", ".sst") and len(raw) >= 48:
             try:
                 footer = raw[-48:]
+                if footer[-8:] != LEVELDB_TABLE_MAGIC:
+                    continue
                 i = 0
                 _, i = _read_varint(footer, i)
                 _, i = _read_varint(footer, i)
                 idx_off, i = _read_varint(footer, i)
                 idx_sz, i = _read_varint(footer, i)
-                if idx_off + idx_sz < len(raw):
+                if idx_off >= 0 and idx_sz >= 0 and idx_off + idx_sz + 1 <= len(raw):
                     idx_blk = raw[idx_off : idx_off + idx_sz]
                     if raw[idx_off + idx_sz] == 1:
-                        idx_blk = snappy_decompress(idx_blk)
+                        idx_blk = snappy_decompress(idx_blk, max_out=MAX_SNAPPY_OUT_BYTES)
                     if len(idx_blk) >= 4:
                         num_restarts = int.from_bytes(idx_blk[-4:], "little")
                         limit = len(idx_blk) - 4 * (1 + num_restarts)
                         q = 0
-                        while q < limit:
+                        seen_blocks: set[tuple[int, int]] = set()
+                        while 0 <= q < limit:
+                            prev_q = q
                             _, q = _read_varint(idx_blk, q)
                             non_shared, q = _read_varint(idx_blk, q)
                             val_len, q = _read_varint(idx_blk, q)
                             q += non_shared
+                            if q < 0 or q + val_len > limit or q + val_len <= prev_q:
+                                break
                             val = idx_blk[q : q + val_len]
                             q += val_len
                             boff, vi = _read_varint(val, 0)
                             bsz, vi = _read_varint(val, vi)
-                            if boff + bsz + 1 <= len(raw):
+                            block_key = (boff, bsz)
+                            if block_key in seen_blocks:
+                                continue
+                            seen_blocks.add(block_key)
+                            if boff >= 0 and bsz >= 0 and boff + bsz + 1 <= len(raw):
                                 bdata = raw[boff : boff + bsz]
                                 if raw[boff + bsz] == 1:
-                                    bdata = snappy_decompress(bdata)
+                                    bdata = snappy_decompress(bdata, max_out=MAX_SNAPPY_OUT_BYTES)
                                 parts.append(bdata.decode("utf-8", errors="ignore"))
             except Exception:
                 pass
@@ -282,11 +535,37 @@ def read_leveldb_strings(ldb_dir: Path) -> str:
 _session_cache: dict[str, Any] = {"key": None, "token": "", "expires": 0}
 
 
+def invalidate_session_cache() -> None:
+    _session_cache.update(key=None, token="", expires=0)
+
+
+def _has_outlook_calendar_scope(target: str) -> bool:
+    """True when one whitespace-delimited scope token is https://outlook.office.com/Calendars*."""
+    for token in str(target or "").split():
+        try:
+            parsed = urllib.parse.urlsplit(token)
+        except ValueError:
+            continue
+        if (
+            parsed.scheme.lower() == "https"
+            and (parsed.hostname or "").lower() == "outlook.office.com"
+            and parsed.path.startswith("/Calendars")
+        ):
+            return True
+    return False
+
+
 def leveldb_key(ldb_dir: Path) -> tuple:
     """Names, sizes and change times of the LevelDB files: a new value means
     that Omaoutlook wrote to its storage."""
     try:
-        return tuple(sorted((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in os.scandir(ldb_dir)))
+        return tuple(
+            sorted(
+                (e.name, e.stat(follow_symlinks=False).st_size, e.stat(follow_symlinks=False).st_mtime_ns)
+                for e in os.scandir(ldb_dir)
+                if not e.is_symlink()
+            )
+        )
     except OSError:
         return ()
 
@@ -296,10 +575,17 @@ def get_omaoutlook_calendar_session() -> str:
     ldb_dir = data_dir() / "omaoutlook" / "omaoutlook" / "QtWebEngine" / "outlook" / "Local Storage" / "leveldb"
     key = leveldb_key(ldb_dir)
     cache = _session_cache
-    if key and cache["key"] == key and cache["expires"] > time.time() + 60:
-        return cache["token"]
+    if cache["key"] is not None and cache["key"] == key:
+        if not cache["token"]:
+            return ""
+        if cache["expires"] > time.time() + 60:
+            return cache["token"]
+    if not key:
+        cache.update(key=key, token="", expires=0)
+        return ""
     text = read_leveldb_strings(ldb_dir)
     if not text:
+        cache.update(key=key, token="", expires=0)
         return ""
     best_tok = ""
     best_exp = int(time.time())
@@ -309,7 +595,7 @@ def get_omaoutlook_calendar_session() -> str:
             exp = int(obj.get("expiresOn", 0) or 0)
             target = str(obj.get("target", "") or "")
             secret = str(obj.get("secret", "") or "")
-            if secret and exp > best_exp and "outlook.office.com/Calendars" in target:
+            if secret and exp > best_exp and _has_outlook_calendar_scope(target):
                 best_exp = exp
                 best_tok = secret
         except Exception:
@@ -317,6 +603,8 @@ def get_omaoutlook_calendar_session() -> str:
     cache.update(key=key, token=best_tok, expires=best_exp if best_tok else 0)
     return best_tok
 
+
+# ---------- Outlook REST v2.0 normalization & sync ----------
 
 def normalize_m365_rest_item(
     item: dict[str, Any],
@@ -335,32 +623,44 @@ def normalize_m365_rest_item(
     raw_end = item.get("End") or item.get("end") or {}
     start_str = raw_start.get("DateTime") or raw_start.get("dateTime") or "" if isinstance(raw_start, dict) else str(raw_start)
     end_str = raw_end.get("DateTime") or raw_end.get("dateTime") or "" if isinstance(raw_end, dict) else str(raw_end)
-    start_tz_name = (raw_start.get("TimeZone") or raw_start.get("timeZone") or "UTC") if isinstance(raw_start, dict) else "UTC"
+    start_tz_name = (
+        str(raw_start.get("TimeZone") or raw_start.get("timeZone") or "UTC")
+        if isinstance(raw_start, dict)
+        else "UTC"
+    )
+    end_tz_name = (
+        str(raw_end.get("TimeZone") or raw_end.get("timeZone") or start_tz_name)
+        if isinstance(raw_end, dict)
+        else start_tz_name
+    )
 
     if not start_str:
         return None
 
     def _parse_iso(s: str, tz_name: str, all_day: bool) -> dt.datetime | None:
         clean = s.strip()
-        if "." in clean:
-            base, frac = clean.split(".", 1)
-            frac_digits = re.sub(r"[^0-9]", "", frac)[:6]
-            clean = f"{base}.{frac_digits}" if frac_digits else base
-        clean = clean.rstrip("Z")
+        if not clean:
+            return None
+        # Truncate fractional seconds past microseconds while preserving explicit offsets (+HH:MM/-HH:MM/Z).
+        clean = re.sub(r"(\.\d{1,6})\d+", r"\1", clean)
+        if clean.endswith(("Z", "z")):
+            clean = clean[:-1] + "+00:00"
         try:
             parsed = dt.datetime.fromisoformat(clean)
         except Exception:
             return None
         if all_day:
             return parsed.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=local_tz)
-        if tz_name.upper() == "UTC" or s.endswith("Z"):
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(local_tz)
+        if tz_name.upper() == "UTC":
             return parsed.replace(tzinfo=dt.timezone.utc).astimezone(local_tz)
         return parsed.replace(tzinfo=resolve_tzid(tz_name) or local_tz).astimezone(local_tz)
 
     start_dt = _parse_iso(start_str, start_tz_name, is_all_day)
     if not start_dt:
         return None
-    end_dt = _parse_iso(end_str, start_tz_name, is_all_day) if end_str else None
+    end_dt = _parse_iso(end_str, end_tz_name, is_all_day) if end_str else None
     if not end_dt or end_dt <= start_dt:
         end_dt = start_dt + (dt.timedelta(days=1) if is_all_day else dt.timedelta(minutes=30))
 
@@ -393,15 +693,11 @@ def normalize_m365_rest_item(
 
     org_obj = item.get("Organizer") or item.get("organizer")
     organizer = ""
-    if isinstance(org_obj, dict):
-        email_addr = org_obj.get("EmailAddress") or org_obj.get("emailAddress")
-        if isinstance(email_addr, dict):
-            organizer = str(email_addr.get("Name") or email_addr.get("name") or email_addr.get("Address") or email_addr.get("address") or "")
-
     organizer_email = ""
     if isinstance(org_obj, dict):
         email_addr = org_obj.get("EmailAddress") or org_obj.get("emailAddress")
         if isinstance(email_addr, dict):
+            organizer = str(email_addr.get("Name") or email_addr.get("name") or email_addr.get("Address") or email_addr.get("address") or "")
             organizer_email = str(email_addr.get("Address") or email_addr.get("address") or "")
 
     attendees: list[dict[str, str]] = []
@@ -409,6 +705,8 @@ def normalize_m365_rest_item(
         if not isinstance(att, dict):
             continue
         addr = att.get("EmailAddress") or att.get("emailAddress") or {}
+        if not isinstance(addr, dict):
+            addr = {}
         att_status = att.get("Status") or att.get("status") or {}
         attendees.append({
             "name": str(addr.get("Name") or addr.get("name") or addr.get("Address") or addr.get("address") or ""),
@@ -452,10 +750,6 @@ def normalize_m365_rest_item(
     )
 
 
-M365_PAGE_SIZE = 250
-M365_MAX_PAGES = 12
-
-
 def m365_pages(get_json: Any, url: str, max_pages: int = M365_MAX_PAGES) -> Any:
     """Yield each page of an Outlook REST list, following @odata.nextLink.
     Only links on the same API host are followed, so the token never goes
@@ -466,6 +760,37 @@ def m365_pages(get_json: Any, url: str, max_pages: int = M365_MAX_PAGES) -> Any:
         url = str(payload.get("@odata.nextLink") or "")
         if not url.startswith("https://outlook.office.com/api/"):
             return
+
+
+def merge_partial_m365(fresh: list[dict[str, Any]], cached: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The events of a partial calendarview sync, plus the cached events that it
+    did not get again. calendarview pages come in start order, so a cached event
+    that starts at or before the last fresh event and did not come again was
+    deleted: it is dropped. Later cached events stay."""
+    ids = {str(ev.get("id") or "") for ev in fresh}
+    last_start = max((int(ev.get("startMs") or 0) for ev in fresh), default=0)
+    merged = list(fresh)
+    for ev in cached:
+        if str(ev.get("id") or "") in ids:
+            continue
+        if int(ev.get("startMs") or 0) > last_start:
+            merged.append(ev)
+    merged.sort(key=lambda e: (e.get("startMs", 0), e.get("endMs", 0)))
+    return merged
+
+
+def union_m365_events(fresh: list[dict[str, Any]], cached: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Union unordered fallback (/me/events) results with cached events by id,
+    without prefix-deleting older cached events."""
+    ids = {str(ev.get("id") or "") for ev in fresh if ev.get("id")}
+    merged = list(fresh)
+    for ev in cached:
+        eid = str(ev.get("id") or "")
+        if eid and eid in ids:
+            continue
+        merged.append(ev)
+    merged.sort(key=lambda e: (e.get("startMs", 0), e.get("endMs", 0)))
+    return merged
 
 
 def fetch_omaoutlook_m365_events(
@@ -495,8 +820,6 @@ def fetch_omaoutlook_m365_events(
     # but Outlook on the web still uses it with its own session token. That
     # token has the outlook.office.com audience, so Microsoft Graph refuses it
     # (401 "Invalid audience"). Checked on 2026-10-21: REST v2.0 answers 200.
-    # calendarview, sorted by start, every page: a window of 240 days holds
-    # more than one page, and the first page alone would drop later events.
     calendar_url = (
         f"https://outlook.office.com/api/v2.0/me/calendarview?startDateTime={start_iso}&endDateTime={end_iso}"
         f"&$orderby=Start/DateTime&$top={M365_PAGE_SIZE}&$select={select_cols}"
@@ -515,39 +838,57 @@ def fetch_omaoutlook_m365_events(
                 "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="html"',
             },
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+        deadline = time.monotonic() + M365_HTTP_TIMEOUT
+        with _open_url(req, _NO_REDIRECT_OPENER, timeout=M365_HTTP_TIMEOUT) as resp:
+            raw = _read_bounded(resp, MAX_API_PAGE_BYTES, deadline)
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+            return data if isinstance(data, dict) else {}
 
     def take(payload: dict[str, Any]) -> None:
         for raw_item in payload.get("value", []):
             ev = normalize_m365_rest_item(raw_item, local_tz, window_start, window_end)
             if not ev:
                 continue
-            # Each occurrence of a series has its own Id.
             key = str(ev.get("id") or "") or f'{ev["title"]}|{ev["startMs"]}'
             if key not in seen:
                 seen.add(key)
                 out.append(ev)
 
-    # Only a complete calendarview replaces the cache. After a partial one
-    # (a later page failed) or the 25-event fallback, the old cached events
-    # that did not come again fill the gap, and the state is "cached".
+    # Only a complete calendarview (last page has no @odata.nextLink) replaces
+    # the cache. Partial pages merge via merge_partial_m365; /me/events fallback
+    # unions by id without prefix-deleting older cached events.
     complete = False
     any_ok = False
+    used_fallback = False
+    last_payload: dict[str, Any] | None = None
+    last_error = ""
     try:
         for payload in m365_pages(get_json, calendar_url):
             take(payload)
+            last_payload = payload
             any_ok = True
-        complete = any_ok
-    except Exception:
-        pass
+        complete = any_ok and not str((last_payload or {}).get("@odata.nextLink") or "")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            invalidate_session_cache()
+        last_error = f"HTTP {exc.code}"
+    except Exception as exc:
+        last_error = str(exc) or type(exc).__name__
+
     if not any_ok:
         # calendarview failed: the 25 most recent events are better than none.
         try:
             take(get_json(fallback_url))
             any_ok = True
-        except Exception:
-            pass
+            used_fallback = True
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                invalidate_session_cache()
+            if not last_error:
+                last_error = f"HTTP {exc.code}"
+        except Exception as exc:
+            if not last_error:
+                last_error = str(exc) or type(exc).__name__
 
     if complete:
         out.sort(key=lambda e: (e["startMs"], e["endMs"]))
@@ -561,27 +902,14 @@ def fetch_omaoutlook_m365_events(
     items = cached.get("events", [])
     old = [ev for ev in items if isinstance(ev, dict)] if isinstance(items, list) else []
     if any_ok:
+        if used_fallback:
+            return union_m365_events(out, old), "cached (M365, partial sync)"
         return merge_partial_m365(out, old), "cached (M365, partial sync)"
     if old:
-        return old, "cached (M365)"
+        return old, f"cached (M365: {last_error})" if last_error else "cached (M365)"
+    if last_error:
+        return [], f"error: M365 {last_error}"
     return [], ""
-
-
-def merge_partial_m365(fresh: list[dict[str, Any]], cached: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The events of a partial sync, plus the cached events that it did not
-    get again. calendarview pages come in start order, so a cached event that
-    starts at or before the last fresh event and did not come again was
-    deleted: it is dropped. Later cached events stay."""
-    ids = {str(ev.get("id") or "") for ev in fresh}
-    last_start = max((int(ev.get("startMs") or 0) for ev in fresh), default=0)
-    merged = list(fresh)
-    for ev in cached:
-        if str(ev.get("id") or "") in ids:
-            continue
-        if int(ev.get("startMs") or 0) > last_start:
-            merged.append(ev)
-    merged.sort(key=lambda e: (e.get("startMs", 0), e.get("endMs", 0)))
-    return merged
 
 
 def create_m365_remote_event(title: str, start_dt: dt.datetime, end_dt: dt.datetime) -> dict[str, Any] | None:
@@ -612,13 +940,21 @@ def create_m365_remote_event(title: str, start_dt: dt.datetime, end_dt: dt.datet
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            created = json.loads(resp.read().decode("utf-8", errors="replace"))
+        deadline = time.monotonic() + M365_CREATE_TIMEOUT
+        with _open_url(req, _NO_REDIRECT_OPENER, timeout=M365_CREATE_TIMEOUT) as resp:
+            raw = _read_bounded(resp, MAX_API_PAGE_BYTES, deadline)
+            created = json.loads(raw.decode("utf-8", errors="replace"))
             local_tz = start_dt.tzinfo or dt.timezone.utc
             return normalize_m365_rest_item(created, local_tz)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            invalidate_session_cache()
+        return None
     except Exception:
         return None
 
+
+# ---------- ICS parsing & RRULE expansion ----------
 
 def unfold_ics_lines(ics_text: str) -> list[str]:
     unfolded: list[str] = []
@@ -631,14 +967,31 @@ def unfold_ics_lines(ics_text: str) -> list[str]:
 
 
 def unescape_ics_text(val: str) -> str:
-    return (
-        val.replace("\\n", "\n")
-        .replace("\\N", "\n")
-        .replace("\\,", ",")
-        .replace("\\;", ";")
-        .replace("\\\\", "\\")
-        .strip()
+    def _repl(match: re.Match[str]) -> str:
+        ch = match.group(1)
+        return "\n" if ch in ("n", "N") else ch
+
+    return _ICS_UNESCAPE_RE.sub(_repl, val).strip()
+
+
+def parse_ics_duration(raw: str) -> dt.timedelta | None:
+    """Parse an RFC 5545 DURATION value such as 'PT1H30M', 'P1D', 'P2W'."""
+    val = (raw or "").strip()
+    if not val or val.upper() in ("P", "+P", "-P", "PT", "+PT", "-PT"):
+        return None
+    m = _ICS_DURATION_RE.match(val)
+    if not m:
+        return None
+    delta = dt.timedelta(
+        weeks=int(m.group("weeks") or 0),
+        days=int(m.group("days") or 0),
+        hours=int(m.group("hours") or 0),
+        minutes=int(m.group("minutes") or 0),
+        seconds=int(m.group("seconds") or 0),
     )
+    if m.group("sign") == "-":
+        delta = -delta
+    return delta if delta > dt.timedelta(0) else None
 
 
 def extract_meeting_url(text: str) -> str:
@@ -753,7 +1106,7 @@ def parse_ics_datetime(
             d = dt.date(int(val[0:4]), int(val[4:6]), int(val[6:8]))
             return dt.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=local_tz)
 
-        is_utc = val.endswith("Z")
+        is_utc = val.endswith(("Z", "z"))
         clean = val[:-1] if is_utc else val
         if "T" in clean:
             date_part, time_part = clean.split("T", 1)
@@ -782,24 +1135,38 @@ def parse_ics_events(
     lines = unfold_ics_lines(ics_text)
     blocks: list[tuple[dict[str, str], dict[str, str], list[str]]] = []
     in_event = False
+    sub_depth = 0
     props: dict[str, str] = {}
     prop_params: dict[str, str] = {}
     exdate_lines: list[str] = []
 
     for line in lines:
-        if line == "BEGIN:VEVENT":
-            in_event = True
-            props = {}
-            prop_params = {}
-            exdate_lines = []
+        upper = line.strip().upper()
+        if not in_event:
+            if upper == "BEGIN:VEVENT":
+                in_event = True
+                sub_depth = 0
+                props = {}
+                prop_params = {}
+                exdate_lines = []
             continue
-        if line == "END:VEVENT":
+
+        if upper.startswith("BEGIN:"):
+            sub_depth += 1
+            continue
+        if upper == "END:VEVENT" and sub_depth == 0:
             in_event = False
             blocks.append((props, prop_params, exdate_lines))
             continue
-        if in_event and ":" in line:
+        if upper.startswith("END:"):
+            sub_depth = max(0, sub_depth - 1)
+            continue
+        if sub_depth > 0:
+            continue
+
+        if ":" in line:
             key_part, val_part = line.split(":", 1)
-            base_key = key_part.split(";", 1)[0].upper()
+            base_key = key_part.split(";", 1)[0].strip().upper()
             if base_key == "EXDATE":
                 exdate_lines.append(line)
             else:
@@ -821,7 +1188,10 @@ def parse_ics_events(
     events: list[dict[str, Any]] = []
     for b_props, b_params, b_exdates in blocks:
         skip = set() if b_props.get("RECURRENCE-ID") else overridden.get(b_props.get("UID", ""), set())
-        events.extend(build_event_from_props(b_props, b_params, b_exdates, window_start, window_end, local_tz, skip))
+        try:
+            events.extend(build_event_from_props(b_props, b_params, b_exdates, window_start, window_end, local_tz, skip))
+        except Exception:
+            continue
     return events
 
 
@@ -857,14 +1227,14 @@ def build_event_from_props(
         else None
     )
 
-    if is_all_day:
-        if not dtend or dtend <= dtstart:
-            dtend = dtstart + dt.timedelta(days=1)
+    if dtend and dtend > dtstart:
         duration = dtend - dtstart
     else:
-        if not dtend or dtend <= dtstart:
-            dtend = dtstart + dt.timedelta(minutes=30)
-        duration = dtend - dtstart
+        parsed_dur = parse_ics_duration(props.get("DURATION", ""))
+        if parsed_dur is not None:
+            duration = parsed_dur
+        else:
+            duration = dt.timedelta(days=1) if is_all_day else dt.timedelta(minutes=30)
 
     summary = unescape_ics_text(props.get("SUMMARY", "Untitled M365 Event"))
     location = unescape_ics_text(props.get("LOCATION", ""))
@@ -872,12 +1242,10 @@ def build_event_from_props(
     uid = props.get("UID", f"m365-{int(dtstart.timestamp())}")
 
     raw_busy = props.get("X-MICROSOFT-CDO-BUSYSTATUS", "").upper().strip()
-    if raw_busy in ("FREE", "TENTATIVE", "BUSY", "OOF"):
+    if raw_busy in VALID_BUSY_STATUSES:
         busy_status = raw_busy
     elif props.get("TRANSP", "").upper().strip() == "TRANSPARENT":
         busy_status = "FREE"
-    elif raw_busy:
-        busy_status = raw_busy
     else:
         busy_status = "BUSY"
 
@@ -916,26 +1284,28 @@ def build_event_from_props(
         return False
 
     occurrences: list[dt.datetime] = [dtstart]
-    rrule = props.get("RRULE", "")
+    rrule = props.get("RRULE", "").strip()
     if rrule:
-        rrule_parts = dict(
-            item.split("=", 1) for item in rrule.split(";") if "=" in item
-        )
+        rrule_parts = {
+            k.strip().upper(): v.strip()
+            for item in rrule.split(";")
+            if "=" in item
+            for k, v in (item.split("=", 1),)
+        }
         try:
             count = int(rrule_parts["COUNT"]) if "COUNT" in rrule_parts else None
         except ValueError:
             count = None
-        until_dt = (
-            parse_ics_datetime(rrule_parts["UNTIL"], local_tz)
-            if "UNTIL" in rrule_parts
-            else None
-        )
+        raw_until = rrule_parts.get("UNTIL", "").strip()
+        until_dt = parse_ics_datetime(raw_until, local_tz) if raw_until else None
+        if until_dt and len(raw_until) == 8 and raw_until.isdigit():
+            until_dt = until_dt.replace(hour=23, minute=59, second=59)
         effective_end = min(window_end, until_dt) if until_dt else window_end
-        # COUNT counts from DTSTART, so walk the series from its start. Keep
-        # only the occurrences that reach into the window: a series that
-        # started years ago still shows today.
+        # Without COUNT we can fast-forward old series straight to near
+        # window_start; with COUNT we must count strictly from DTSTART.
+        skip_before = (window_start - duration).astimezone(dtstart.tzinfo) if count is None else None
         occurrences = []
-        for n, occ in enumerate(rrule_dates(dtstart, rrule_parts, effective_end), start=1):
+        for n, occ in enumerate(rrule_dates(dtstart, rrule_parts, effective_end, window_start=skip_before), start=1):
             if count is not None and n > count:
                 break
             if occ + duration < window_start:
@@ -977,6 +1347,8 @@ def build_event_from_props(
 def nth_weekday(year: int, month: int, weekday: int, n: int) -> dt.date | None:
     """The n-th `weekday` (0 = Monday) of a month; n < 0 counts from the end
     ("-1FR" is the last Friday). None if the month has no such day."""
+    if n == 0:
+        return None
     if n > 0:
         first = dt.date(year, month, 1)
         day = first + dt.timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
@@ -987,127 +1359,222 @@ def nth_weekday(year: int, month: int, weekday: int, n: int) -> dt.date | None:
     return day if day.month == month else None
 
 
-# A safety limit: at most this many occurrences of one series in the window,
-# and at most this many steps through a series (a daily series of 30 years).
-MAX_OCCURRENCES = 400
-MAX_RRULE_STEPS = 12000
+def _all_weekdays_in_month(year: int, month: int, weekday: int) -> list[dt.date]:
+    first = dt.date(year, month, 1)
+    day = first + dt.timedelta(days=(weekday - first.weekday()) % 7)
+    out: list[dt.date] = []
+    while day.month == month:
+        out.append(day)
+        day += dt.timedelta(days=7)
+    return out
 
 
-def rrule_dates(dtstart: dt.datetime, rule: dict[str, str], end: dt.datetime):
-    """The starts of a recurring series in time order, from DTSTART (always
-    the first) up to `end`. Supports DAILY, WEEKLY (with BYDAY), MONTHLY and
-    YEARLY (see monthly_dates). COUNT is the caller's job."""
+def rrule_dates(
+    dtstart: dt.datetime,
+    rule: dict[str, str],
+    end: dt.datetime,
+    window_start: dt.datetime | None = None,
+):
+    """The starts of a recurring series in time order, from DTSTART (or near
+    `window_start` when fast-forwarding without COUNT) up to `end`. Supports
+    DAILY, WEEKLY (with BYDAY & WKST), MONTHLY and YEARLY."""
     freq = rule.get("FREQ", "").upper()
     try:
         interval = max(1, int(rule.get("INTERVAL", 1)))
     except ValueError:
         interval = 1
-    target_wds = sorted({WEEKDAYS[d.strip()[-2:].upper()] for d in rule.get("BYDAY", "").split(",")
-                         if d.strip()[-2:].upper() in WEEKDAYS})
+    target_wds = sorted(
+        {
+            WEEKDAYS[d.strip()[-2:].upper()]
+            for d in rule.get("BYDAY", "").split(",")
+            if d.strip()[-2:].upper() in WEEKDAYS
+        }
+    )
 
     if dtstart > end:
         return
-    yield dtstart
+    skip_before = window_start.astimezone(dtstart.tzinfo) if (window_start is not None and dtstart.tzinfo) else window_start
+    fast_forward = skip_before is not None and skip_before > dtstart
+
+    if not fast_forward:
+        yield dtstart
+
     if freq == "WEEKLY" and target_wds:
-        week_monday = dtstart.date() - dt.timedelta(days=dtstart.weekday())
-        for w in range(MAX_RRULE_STEPS):
-            week_start = week_monday + dt.timedelta(weeks=w * interval)
-            for wd in target_wds:
-                cand = dt.datetime.combine(week_start + dt.timedelta(days=wd), dtstart.time()).replace(tzinfo=dtstart.tzinfo)
+        wkst = WEEKDAYS.get(rule.get("WKST", "MO").strip().upper(), 0)
+        days_since_wkst = (dtstart.weekday() - wkst) % 7
+        week_anchor = dtstart.date() - dt.timedelta(days=days_since_wkst)
+        day_offsets = sorted((wd - wkst) % 7 for wd in target_wds)
+
+        w_start = 0
+        if fast_forward and skip_before is not None:
+            delta_days = (skip_before.date() - week_anchor).days
+            w_start = max(0, (delta_days // (7 * interval)) - 1)
+
+        for step_idx in range(MAX_RRULE_STEPS):
+            w = w_start + step_idx
+            week_start = week_anchor + dt.timedelta(weeks=w * interval)
+            for offset in day_offsets:
+                cand = dt.datetime.combine(
+                    week_start + dt.timedelta(days=offset), dtstart.time()
+                ).replace(tzinfo=dtstart.tzinfo)
                 if cand <= dtstart:
                     continue
                 if cand > end:
                     return
                 yield cand
     elif freq in ("WEEKLY", "DAILY"):
-        step = dt.timedelta(weeks=interval) if freq == "WEEKLY" else dt.timedelta(days=interval)
+        step_days = 7 * interval if freq == "WEEKLY" else interval
+        step = dt.timedelta(days=step_days)
         cur = dtstart
+        if fast_forward and skip_before is not None:
+            delta_days = (skip_before.date() - dtstart.date()).days
+            jump_steps = max(0, (delta_days // step_days) - 1)
+            if jump_steps > 0:
+                cur = dt.datetime.combine(
+                    dtstart.date() + dt.timedelta(days=jump_steps * step_days),
+                    dtstart.time(),
+                ).replace(tzinfo=dtstart.tzinfo)
         for _ in range(MAX_RRULE_STEPS):
-            cur += step
+            cur = dt.datetime.combine(cur.date() + step, dtstart.time()).replace(tzinfo=dtstart.tzinfo)
             if cur > end:
                 return
             if freq == "WEEKLY" or not target_wds or cur.weekday() in target_wds:
                 yield cur
     elif freq in ("MONTHLY", "YEARLY"):
-        for cand in monthly_dates(dtstart, rule, freq, interval, end):
+        for cand in monthly_dates(dtstart, rule, freq, interval, end, window_start=skip_before if fast_forward else None):
             if cand > dtstart:
                 yield cand
 
 
-def monthly_dates(dtstart: dt.datetime, rule: dict[str, str], freq: str, interval: int, end: dt.datetime):
-    """FREQ=MONTHLY (BYMONTHDAY, or BYDAY with a position such as "2TU" or
-    "-1FR") and FREQ=YEARLY (the DTSTART date, or BYMONTH with those), in
-    time order up to `end`."""
+def monthly_dates(
+    dtstart: dt.datetime,
+    rule: dict[str, str],
+    freq: str,
+    interval: int,
+    end: dt.datetime,
+    window_start: dt.datetime | None = None,
+):
+    """FREQ=MONTHLY (BYMONTH, BYMONTHDAY, BYDAY, BYSETPOS) and FREQ=YEARLY,
+    in time order up to `end`."""
     step = interval * (12 if freq == "YEARLY" else 1)
-    months = [int(m) for m in rule.get("BYMONTH", "").split(",") if m.strip().lstrip("-").isdigit()]
-    monthdays = [int(d) for d in rule.get("BYMONTHDAY", "").split(",") if d.strip().lstrip("-").isdigit()]
-    bydays: list[tuple[int, int]] = []
+
+    months = sorted(
+        {
+            int(m.strip())
+            for m in rule.get("BYMONTH", "").split(",")
+            if m.strip().isdigit() and 1 <= int(m.strip()) <= 12
+        }
+    )
+    monthdays: list[int] = []
+    for raw_md in rule.get("BYMONTHDAY", "").split(","):
+        s = raw_md.strip()
+        if s and s.lstrip("+-").isdigit():
+            val = int(s)
+            if val != 0:
+                monthdays.append(val)
+
+    bysetpos: list[int] = []
+    for raw_pos in rule.get("BYSETPOS", "").split(","):
+        s = raw_pos.strip()
+        if s and s.lstrip("+-").isdigit():
+            val = int(s)
+            if val != 0:
+                bysetpos.append(val)
+
+    bydays: list[tuple[int | None, int]] = []
     for item in rule.get("BYDAY", "").split(","):
         item = item.strip().upper()
         m = re.match(r"^([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)$", item)
         if m:
-            pos = int(m.group(1)) if m.group(1) else int(rule.get("BYSETPOS", "1") or 1)
+            pos = int(m.group(1)) if m.group(1) else None
+            if pos == 0:
+                continue
             bydays.append((pos, WEEKDAYS[m.group(2)]))
 
     year, month = dtstart.year, dtstart.month
+    if window_start is not None and window_start > dtstart:
+        months_diff = (window_start.year - year) * 12 + (window_start.month - month)
+        jump_steps = max(0, (months_diff // step) - 1)
+        if jump_steps > 0:
+            total_months = year * 12 + (month - 1) + jump_steps * step
+            year, month_zero = divmod(total_months, 12)
+            month = month_zero + 1
+
     for _ in range(MAX_RRULE_STEPS):
         if dt.datetime(year, month, 1, tzinfo=dtstart.tzinfo) > end:
             return
-        target_months = months if (freq == "YEARLY" and months) else [month]
+
+        if freq == "YEARLY":
+            target_months = months if months else [month]
+        else:
+            target_months = [month] if (not months or month in months) else []
+
         for mon in target_months:
             dates: list[dt.date] = []
+            last_day = (dt.date(year + (mon == 12), mon % 12 + 1, 1) - dt.timedelta(days=1)).day
             if bydays:
-                dates = [d for pos, wd in bydays if (d := nth_weekday(year, mon, wd, pos))]
+                for pos, wd in bydays:
+                    if pos is not None:
+                        d = nth_weekday(year, mon, wd, pos)
+                        if d is not None:
+                            dates.append(d)
+                    else:
+                        dates.extend(_all_weekdays_in_month(year, mon, wd))
+                if monthdays:
+                    allowed_days = {
+                        md if md > 0 else last_day + md + 1
+                        for md in monthdays
+                    }
+                    dates = [d for d in dates if d.day in allowed_days]
             else:
-                last_day = (dt.date(year + (mon == 12), mon % 12 + 1, 1) - dt.timedelta(days=1)).day
                 for md in monthdays or [dtstart.day]:
                     day = md if md > 0 else last_day + md + 1
                     if 1 <= day <= last_day:
                         dates.append(dt.date(year, mon, day))
-            for date in sorted(set(dates)):
+
+            ordered = sorted(set(dates))
+            if bysetpos and ordered:
+                n_ord = len(ordered)
+                selected: list[dt.date] = []
+                for p in bysetpos:
+                    idx = p - 1 if p > 0 else n_ord + p
+                    if 0 <= idx < n_ord:
+                        selected.append(ordered[idx])
+                ordered = sorted(set(selected))
+
+            for date in ordered:
                 cand = dt.datetime.combine(date, dtstart.time()).replace(tzinfo=dtstart.tzinfo)
                 if cand < dtstart:
                     continue
                 if cand > end:
                     return
                 yield cand
+
         month += step
         year += (month - 1) // 12
         month = (month - 1) % 12 + 1
 
 
 def format_clock(value: dt.datetime) -> str:
-    """12-hour clock without a leading zero, e.g. "9:05 AM"."""
-    return value.strftime("%I:%M %p").lstrip("0")
+    """Locale-independent 12-hour clock without a leading zero, e.g. '9:05 AM'."""
+    hour = value.hour % 12 or 12
+    suffix = "AM" if value.hour < 12 else "PM"
+    return f"{hour}:{value.minute:02d} {suffix}"
 
 
-# ---------- links in event bodies ----------
+# ---------- HTML sanitizer & link validation ----------
 #
-# Bodies are turned into a string with link placeholders ("\x00<n>\x00") plus
-# a list of (label, href). From that, the script makes a plain-text body (links
-# show only their label) and a small rich-text body for the popup, where each
-# label is a tappable <a> link.
+# Bodies are represented as structured segment lists (`str | tuple[str, str]`,
+# where `str` is plain text and `tuple[str, str]` is `(label, href)`), rather
+# than in-band `\x00` sentinel tokens. This eliminates sentinel injection and
+# ensures `<br>` conversion only ever applies to escaped plain-text segments.
 
-_LINK_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
 _PLAIN_LINK_RE = re.compile(
     r"([^\n<>]*?)<((?:https?://|mailto:)[^>\s]+)>"  # Outlook text form: Label<url>
     r"|(https?://[^\s<>]+)"  # bare URL
 )
 
-
-def unwrap_redirect_url(url: str) -> str:
-    """Return the real target of Google and Outlook Safe Links redirect URLs."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except Exception:
-        return url
-    host = (parsed.hostname or "").lower()
-    query = urllib.parse.parse_qs(parsed.query)
-    if host_matches(host, "google.com") and parsed.path == "/url" and query.get("q"):
-        return query["q"][0]
-    if host_matches(host, "safelinks.protection.outlook.com") and query.get("url"):
-        return query["url"][0]
-    return url
+Segment = str | tuple[str, str]
 
 
 def host_matches(host: str, domain: str) -> bool:
@@ -1116,13 +1583,66 @@ def host_matches(host: str, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
+def unwrap_redirect_url(url: str) -> str:
+    """Return the real target of Google and Outlook Safe Links redirect URLs (up to 3 hops)."""
+    cur = str(url or "").strip()
+    for _ in range(3):
+        try:
+            parsed = urllib.parse.urlsplit(cur)
+        except Exception:
+            break
+        host = (parsed.hostname or "").lower()
+        query = urllib.parse.parse_qs(parsed.query)
+        nxt = ""
+        if host_matches(host, "google.com") and parsed.path == "/url" and query.get("q"):
+            nxt = query["q"][0].strip()
+        elif host_matches(host, "safelinks.protection.outlook.com") and query.get("url"):
+            nxt = query["url"][0].strip()
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
 SAFE_LINK_SCHEMES = ("http://", "https://", "mailto:")
 
 
 def is_safe_link(url: str) -> bool:
-    """Only web and mail links become clickable. file:, javascript:, and
-    custom handlers stay plain text."""
-    return str(url or "").strip().lower().startswith(SAFE_LINK_SCHEMES)
+    """Only well-formed http(s) and mailto links become clickable. Control chars,
+    whitespace, userinfo spoofing, file:, javascript:, and custom handlers are rejected."""
+    cleaned = str(url or "").strip()
+    if not cleaned or _CONTROL_OR_SPACE_RE.search(cleaned):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme in ("http", "https"):
+        if not parsed.netloc or not parsed.hostname:
+            return False
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            return False
+        return True
+    if scheme == "mailto":
+        return bool(parsed.path.strip())
+    return False
+
+
+def sanitize_https_url(url: str) -> str:
+    """Validate an emitted teamsUrl or webLink (strict https://, no control chars/whitespace)."""
+    cleaned = str(url or "").strip()
+    if not cleaned or _CONTROL_OR_SPACE_RE.search(cleaned):
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() != "https" or not parsed.netloc or not parsed.hostname:
+        return ""
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return ""
+    return cleaned
 
 
 def short_url_label(url: str, limit: int = 60) -> str:
@@ -1130,156 +1650,252 @@ def short_url_label(url: str, limit: int = 60) -> str:
     return label if len(label) <= limit else label[: limit - 1] + "\u2026"
 
 
+def _normalize_link_segment(label: str, href: str) -> Segment | None:
+    clean_label = re.sub(r"\s+", " ", str(label or "").replace("\x00", "")).strip()
+    clean_href = str(href or "").replace("\x00", "").strip()
+    # Some senders (for example Google Calendar) escape "&" twice in hrefs.
+    for _ in range(3):
+        if "&amp;" not in clean_href:
+            break
+        clean_href = html.unescape(clean_href).strip()
+    clean_href = unwrap_redirect_url(clean_href)
+    if not is_safe_link(clean_href):
+        return clean_label or None
+    return (clean_label or short_url_label(clean_href), clean_href)
+
+
 class _BodyHtmlParser(HTMLParser):
     BLOCK = {"p", "div", "tr", "li", "ul", "ol", "table", "blockquote", "hr",
              "h1", "h2", "h3", "h4", "h5", "h6"}
-    SKIP = {"style", "script", "head", "title"}
+    SKIP = {"style", "script", "head", "title", "noscript", "template", "svg", "iframe", "object"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.links: list[tuple[str, str]] = []
+        self.segments: list[Segment] = []
         self.skip = 0
+        self.in_anchor = False
         self.href = ""
         self.label: list[str] = []
 
+    def _flush_anchor(self) -> None:
+        if not self.in_anchor:
+            return
+        href = self.href
+        label = "".join(self.label)
+        self.in_anchor = False
+        self.href = ""
+        self.label = []
+        seg = _normalize_link_segment(label, href)
+        if seg is not None:
+            self.segments.append(seg)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
         if tag in self.SKIP:
             self.skip += 1
-        elif tag == "br":
+            return
+        if self.skip:
+            return
+        if tag == "br":
             self._emit("\n")
         elif tag == "a":
-            self.href = str(dict(attrs).get("href") or "")
+            if self.in_anchor:
+                self._flush_anchor()
+            self.in_anchor = True
+            self.href = str(dict(attrs).get("href") or "").strip()
             self.label = []
         elif tag in self.BLOCK:
             self._block_break()
 
     def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
         if tag in self.SKIP:
             self.skip = max(0, self.skip - 1)
-        elif tag == "a":
-            href, self.href = self.href, ""
-            label = re.sub(r"\s+", " ", "".join(self.label)).strip()
-            if is_safe_link(href):
-                self.parts.append(add_link(self.links, label, href))
-            elif label:
-                self.parts.append(label)
+            return
+        if self.skip:
+            return
+        if tag == "a":
+            self._flush_anchor()
         elif tag in self.BLOCK:
             self._block_break()
 
     def handle_data(self, data: str) -> None:
         if self.skip:
             return
-        text = re.sub(r"\s+", " ", data)
-        if self.href:
+        text = re.sub(r"\s+", " ", data.replace("\x00", ""))
+        if self.in_anchor:
             self.label.append(text)
         else:
             self._emit(text)
 
+    def close(self) -> None:
+        super().close()
+        self._flush_anchor()
+
     def _block_break(self) -> None:
         # Adjacent block tags ("</p><div>") make one line break, not two.
-        if self.href:
+        if self.in_anchor:
             self.label.append(" ")
             return
-        for part in reversed(self.parts):
-            tail = part.rstrip(" ")
+        for seg in reversed(self.segments):
+            if isinstance(seg, tuple):
+                self.segments.append("\n")
+                return
+            tail = seg.rstrip(" ")
             if tail:
                 if not tail.endswith("\n"):
-                    self.parts.append("\n")
+                    self.segments.append("\n")
                 return
 
     def _emit(self, text: str) -> None:
-        if self.href:
+        if self.in_anchor:
             self.label.append(" " if text == "\n" else text)
         else:
-            self.parts.append(text)
+            self.segments.append(text)
 
 
-def add_link(links: list[tuple[str, str]], label: str, href: str) -> str:
-    # Some senders (for example Google Calendar) escape "&" twice in hrefs.
-    for _ in range(3):
-        if "&amp;" not in href:
-            break
-        href = html.unescape(href)
-    href = unwrap_redirect_url(href)
-    # Check again after the unwrap: a redirect can point to any scheme.
-    if not is_safe_link(href):
-        return label
-    links.append((label or short_url_label(href), href))
-    return f"\x00{len(links) - 1}\x00"
-
-
-def tokenize_html_body(source: str) -> tuple[str, list[tuple[str, str]]]:
+def _segments_from_html(source: str) -> list[Segment]:
+    clean_source = str(source or "").replace("\x00", "")
     parser = _BodyHtmlParser()
     try:
-        parser.feed(source or "")
+        parser.feed(clean_source)
         parser.close()
     except Exception:
-        return re.sub(r"<[^>]+>", " ", source or ""), []
-    return "".join(parser.parts), parser.links
+        return [re.sub(r"<[^>]+>", " ", clean_source)]
+    return parser.segments
 
 
-def tokenize_plain_body(text: str) -> tuple[str, list[tuple[str, str]]]:
-    links: list[tuple[str, str]] = []
-
-    def repl(match: re.Match[str]) -> str:
+def _segments_from_plain(text: str) -> list[Segment]:
+    clean_text = str(text or "").replace("\x00", "")
+    segments: list[Segment] = []
+    pos = 0
+    for match in _PLAIN_LINK_RE.finditer(clean_text):
+        if match.start() > pos:
+            segments.append(clean_text[pos : match.start()])
         if match.group(3):
             url = match.group(3)
             trail = ""
             while url and url[-1] in ".,;:!?)]'\"":
                 trail = url[-1] + trail
                 url = url[:-1]
-            return add_link(links, "", url) + trail
-        before, url = match.group(1), match.group(2)
-        # The label is the text just before "<url>". In a long sentence, link
-        # only the words after the last punctuation mark.
-        prefix, label = "", before
-        split = re.search(r"^(.*[.:;!?,)]\s+)(\S.*)$", before)
-        if len(before.strip()) > 60 and split:
-            prefix, label = split.group(1), split.group(2)
-        lead = label[: len(label) - len(label.lstrip())]
-        return prefix + lead + add_link(links, label.strip(), url)
-
-    return _PLAIN_LINK_RE.sub(repl, str(text or "")), links
-
-
-def tidy_tokenized(text: str, limit: int) -> str:
-    body = str(text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
-    body = re.sub(r"[ \t]+", " ", body)
-    body = re.sub(r" *\n *", "\n", body)
-    body = re.sub(r"\n{3,}", "\n\n", body).strip()
-    if len(body) > limit:
-        body = re.sub(r"\x00\d*$", "", body[: limit - 1]).rstrip() + "\u2026"
-    return body
-
-
-def render_body(text: str, links: list[tuple[str, str]], limit: int = 6000) -> tuple[str, str]:
-    """Return (plain, rich) versions of a tokenized body."""
-    tidy = tidy_tokenized(text, limit)
-
-    def label_of(match: re.Match[str]) -> str:
-        i = int(match.group(1))
-        return links[i][0] if i < len(links) else ""
-
-    plain = _LINK_TOKEN_RE.sub(label_of, tidy)
-
-    out: list[str] = []
-    pos = 0
-    for match in _LINK_TOKEN_RE.finditer(tidy):
-        out.append(html.escape(tidy[pos:match.start()]))
-        i = int(match.group(1))
-        if i < len(links):
-            label, href = links[i]
-            out.append(f'<a href="{html.escape(href, quote=True)}">{html.escape(label)}</a>')
+            seg = _normalize_link_segment("", url)
+            if seg is not None:
+                segments.append(seg)
+            if trail:
+                segments.append(trail)
+        else:
+            before, url = match.group(1), match.group(2)
+            # The label is the text just before "<url>". In a long sentence,
+            # link only the words after the last punctuation mark.
+            prefix, label = "", before
+            split = re.search(r"^(.*[.:;!?,)]\s+)(\S.*)$", before)
+            if len(before.strip()) > 60 and split:
+                prefix, label = split.group(1), split.group(2)
+            lead = label[: len(label) - len(label.lstrip())]
+            if prefix + lead:
+                segments.append(prefix + lead)
+            seg = _normalize_link_segment(label.strip(), url)
+            if seg is not None:
+                segments.append(seg)
         pos = match.end()
-    out.append(html.escape(tidy[pos:]))
-    rich = "".join(out).replace("\n", "<br>")
-    return plain, rich
+    if pos < len(clean_text):
+        segments.append(clean_text[pos:])
+    return segments
+
+
+def _tidy_segments(segments: list[Segment], limit: int) -> list[Segment]:
+    # Merge adjacent plain-text segments and normalize whitespace within each.
+    merged: list[Segment] = []
+    for seg in segments:
+        if isinstance(seg, str):
+            s = seg.replace("\x00", "")
+            if merged and isinstance(merged[-1], str):
+                merged[-1] += s
+            else:
+                merged.append(s)
+        else:
+            merged.append(seg)
+
+    cleaned: list[Segment] = []
+    for seg in merged:
+        if isinstance(seg, str):
+            s = seg.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+            s = re.sub(r"[ \t]+", " ", s)
+            s = re.sub(r" *\n *", "\n", s)
+            s = re.sub(r"\n{3,}", "\n\n", s)
+            if s:
+                cleaned.append(s)
+        else:
+            cleaned.append(seg)
+
+    while cleaned and isinstance(cleaned[0], str):
+        trimmed = cleaned[0].lstrip()
+        if trimmed:
+            cleaned[0] = trimmed
+            break
+        cleaned.pop(0)
+    while cleaned and isinstance(cleaned[-1], str):
+        trimmed = cleaned[-1].rstrip()
+        if trimmed:
+            cleaned[-1] = trimmed
+            break
+        cleaned.pop()
+
+    # Enforce visible character limit without cutting inside an HTML tag.
+    total_len = sum(len(s) if isinstance(s, str) else len(s[0]) for s in cleaned)
+    if total_len <= limit:
+        return cleaned
+
+    budget = max(0, limit - 1)
+    out: list[Segment] = []
+    for seg in cleaned:
+        if isinstance(seg, str):
+            if len(seg) <= budget:
+                out.append(seg)
+                budget -= len(seg)
+            else:
+                piece = seg[:budget].rstrip()
+                if piece:
+                    out.append(piece)
+                break
+        else:
+            label, href = seg
+            if len(label) <= budget:
+                out.append(seg)
+                budget -= len(label)
+            else:
+                break
+    while out and isinstance(out[-1], str):
+        trimmed = out[-1].rstrip()
+        if trimmed:
+            out[-1] = trimmed
+            break
+        out.pop()
+    out.append("\u2026")
+    return out
+
+
+def _render_segments(segments: list[Segment], limit: int = 6000) -> tuple[str, str, list[tuple[str, str]]]:
+    tidy = _tidy_segments(segments, limit)
+    plain_parts: list[str] = []
+    rich_parts: list[str] = []
+    links: list[tuple[str, str]] = []
+    for seg in tidy:
+        if isinstance(seg, str):
+            plain_parts.append(seg)
+            rich_parts.append(html.escape(seg).replace("\n", "<br>"))
+        else:
+            label, href = seg
+            links.append(seg)
+            plain_parts.append(label)
+            rich_parts.append(f'<a href="{html.escape(href, quote=True)}">{html.escape(label)}</a>')
+    return "".join(plain_parts), "".join(rich_parts), links
 
 
 def body_from_source(text: str, is_html: bool = False, limit: int = 6000) -> tuple[str, str]:
-    tokens, links = tokenize_html_body(text) if is_html else tokenize_plain_body(text)
-    return render_body(tokens, links, limit)
+    segments = _segments_from_html(text) if is_html else _segments_from_plain(text)
+    plain, rich, _ = _render_segments(segments, limit)
+    return plain, rich
 
 
 def summarize_description(text: str, limit: int = 240) -> str:
@@ -1313,17 +1929,25 @@ def format_event_dict(
     extra = details or {}
     html_source = str(extra.get("bodyHtmlSource") or "")
     if html_source:
-        body_plain, body_rich = body_from_source(html_source, is_html=True)
+        segments = _segments_from_html(html_source)
     else:
-        body_plain, body_rich = body_from_source(str(extra.get("body") or description or ""))
+        segments = _segments_from_plain(str(extra.get("body") or description or ""))
+    body_plain, body_rich, body_links = _render_segments(segments, limit=6000)
     _, location_rich = body_from_source(location, limit=500) if "://" in location else ("", "")
     preview_source = body_from_source(description, limit=2000)[0] if description else body_plain
-    if not teams_url:
-        # Invites from other calendars (for example Google) carry the Teams
-        # join link only in the body.
-        join = re.search(r'href="(https://teams\.microsoft\.com/l/meetup-join/[^"]+)"', body_rich)
-        if join:
-            teams_url = html.unescape(join.group(1))
+
+    clean_teams_url = sanitize_https_url(teams_url)
+    if not clean_teams_url:
+        # Invites from other calendars (Google, Zoom, Teams) may carry the join
+        # link only inside the body links; search all MEETING_URL_PATTERNS.
+        for _, href in body_links:
+            found = extract_meeting_url(href)
+            if found:
+                clean_teams_url = sanitize_https_url(found)
+                if clean_teams_url:
+                    break
+    clean_web_link = sanitize_https_url(web_link)
+
     return {
         "id": uid,
         "title": title,
@@ -1333,13 +1957,13 @@ def format_event_dict(
         "endText": "All Day" if is_all_day else format_clock(end_dt),
         "dateKey": start_dt.strftime("%Y-%m-%d"),
         "location": location,
-        "teamsUrl": teams_url,
-        "meetingUrl": teams_url,
+        "teamsUrl": clean_teams_url,
+        "meetingUrl": clean_teams_url,
         "status": status,
         "source": source,
         "isAllDay": is_all_day,
         "organizer": organizer,
-        "webLink": web_link,
+        "webLink": clean_web_link,
         "description": summarize_description(preview_source),
         # Full details for the event popup. bodyHtml and locationHtml are
         # small rich-text strings with <a> links (Qt StyledText).
@@ -1355,6 +1979,8 @@ def format_event_dict(
         "isRecurring": bool(extra.get("isRecurring", False)),
     }
 
+
+# ---------- local events & omaoutlook calendar.json ----------
 
 def load_local_events(
     local_tz: dt.tzinfo,
@@ -1419,13 +2045,8 @@ def add_local_event(
         return remote_ev
 
     events_file = private_dir(state_dir()) / "events.json"
-    raw = read_json_safe(events_file)
-    items = raw.get("events", [])
-    if not isinstance(items, list):
-        items = []
-
     ev = format_event_dict(
-        uid=f"local-{int(now.timestamp() * 1000)}",
+        uid=f"local-{int(now.timestamp() * 1000)}-{uuid.uuid4().hex[:8]}",
         title=clean_title,
         start_dt=start_dt,
         end_dt=end_dt,
@@ -1434,8 +2055,13 @@ def add_local_event(
         status="REMINDER",
         source="local",
     )
-    items.append(ev)
-    write_private(events_file, json.dumps({"events": items}, indent=2) + "\n")
+    with _local_events_lock(events_file):
+        raw = read_json_safe(events_file)
+        items = raw.get("events", [])
+        if not isinstance(items, list):
+            items = []
+        items.append(ev)
+        write_private(events_file, json.dumps({"events": items}, indent=2) + "\n")
     return ev
 
 
@@ -1444,14 +2070,17 @@ def delete_local_event(event_id: str) -> bool:
     if not target:
         return False
     events_file = state_dir() / "events.json"
-    raw = read_json_safe(events_file)
-    items = raw.get("events", [])
-    if not isinstance(items, list):
+    if not events_file.is_file():
         return False
-    new_items = [it for it in items if str(it.get("id") or "") != target]
-    if len(new_items) != len(items):
-        write_private(events_file, json.dumps({"events": new_items}, indent=2) + "\n")
-        return True
+    with _local_events_lock(events_file):
+        raw = read_json_safe(events_file)
+        items = raw.get("events", [])
+        if not isinstance(items, list):
+            return False
+        new_items = [it for it in items if not isinstance(it, dict) or str(it.get("id") or "") != target]
+        if len(new_items) != len(items):
+            write_private(events_file, json.dumps({"events": new_items}, indent=2) + "\n")
+            return True
     return False
 
 
@@ -1503,12 +2132,18 @@ def load_omaoutlook_calendar(
                 )
                 if start_str:
                     try:
-                        start_dt = dt.datetime.fromisoformat(start_str.replace("Z", "+00:00")).astimezone(local_tz)
+                        parsed = dt.datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=local_tz)
+                        start_dt = parsed.astimezone(local_tz)
                     except Exception:
                         start_dt = parse_ics_datetime(start_str, local_tz)
                 if end_str:
                     try:
-                        end_dt = dt.datetime.fromisoformat(end_str.replace("Z", "+00:00")).astimezone(local_tz)
+                        parsed = dt.datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=local_tz)
+                        end_dt = parsed.astimezone(local_tz)
                     except Exception:
                         end_dt = parse_ics_datetime(end_str, local_tz)
 
@@ -1527,10 +2162,7 @@ def load_omaoutlook_calendar(
                 location = str(loc_val or "")
 
             raw_status = str(item.get("status") or item.get("showAs") or "BUSY").upper()
-            if raw_status in ("FREE", "TENTATIVE", "BUSY", "OOF"):
-                status = raw_status
-            else:
-                status = "BUSY"
+            status = raw_status if raw_status in VALID_BUSY_STATUSES else "BUSY"
 
             teams_url = str(
                 item.get("teamsUrl")
@@ -1570,6 +2202,8 @@ def load_omaoutlook_calendar(
     return out
 
 
+# ---------- ICS fetch & aggregation ----------
+
 def paste_ics_from_clipboard() -> bool:
     """Reads wl-paste clipboard, validates ICS URL, and persists to m365.json."""
     try:
@@ -1586,14 +2220,8 @@ def paste_ics_from_clipboard() -> bool:
     except Exception:
         return False
 
-    if not raw_text:
-        return False
-
-    if not (
-        raw_text.startswith("https://")
-        or raw_text.startswith("http://")
-        or raw_text.startswith("webcal://")
-    ):
+    _, err = validate_ics_url(raw_text, allow_empty=False)
+    if err:
         return False
 
     cfg_file = config_dir() / "m365.json"
@@ -1609,19 +2237,7 @@ def fetch_ics_text(ics_url: str) -> tuple[str, str]:
     # (or with no URL set) is not used: removed meetings would stay.
     cached_key = cached_ics.with_suffix(".ics.key")
 
-    url = ics_url.strip()
-    if url.lower().startswith("webcal://"):
-        url = "https://" + url[len("webcal://") :]
-    # Only web URLs: urllib also opens file:// and ftp:// URLs.
-    if url and not url.lower().startswith(("https://", "http://")):
-        return "", "error: the ICS URL must start with https://"
-
-    key = hashlib.sha256(url.encode("utf-8")).hexdigest() if url else ""
-    try:
-        cache_ok = bool(key) and cached_ics.is_file() and cached_key.read_text(encoding="utf-8").strip() == key
-    except OSError:
-        cache_ok = False
-    if not url:
+    if not str(ics_url or "").strip():
         # The feed was removed: drop its cache, so its events go away.
         for stale in (cached_ics, cached_key):
             try:
@@ -1630,22 +2246,35 @@ def fetch_ics_text(ics_url: str) -> tuple[str, str]:
                 pass
         return "", "unconfigured"
 
-    if url:
-        try:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "OmarchySurfaceControlPanel/0.1"},
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-                if "BEGIN:VCALENDAR" in body:
-                    write_private(cached_ics, body)
-                    write_private(cached_key, key + "\n")
-                    return body, "live"
-        except Exception as exc:
-            if cache_ok:
-                return cached_ics.read_text(encoding="utf-8", errors="replace"), f"cached ({exc})"
-            return "", f"error: {exc}"
+    url, err = validate_ics_url(ics_url, allow_empty=False)
+    if err:
+        return "", f"error: {err}"
+
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    try:
+        cache_ok = bool(key) and cached_ics.is_file() and cached_key.read_text(encoding="utf-8").strip() == key
+    except OSError:
+        cache_ok = False
+
+    try:
+        # Resolve DNS and enforce public-IP-only when making real network calls.
+        _validate_ics_remote_target(url, resolve_dns=(urllib.request.urlopen is _ORIG_URLOPEN))
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "OmarchySurfaceControlPanel/0.1"},
+        )
+        deadline = time.monotonic() + ICS_HTTP_TIMEOUT
+        with _open_url(req, _SAFE_ICS_OPENER, timeout=ICS_HTTP_TIMEOUT) as resp:
+            raw = _read_bounded(resp, MAX_ICS_BYTES, deadline)
+            body = raw.decode("utf-8", errors="replace")
+            if "BEGIN:VCALENDAR" in body:
+                write_private(cached_ics, body)
+                write_private(cached_key, key + "\n")
+                return body, "live"
+    except Exception as exc:
+        if cache_ok:
+            return cached_ics.read_text(encoding="utf-8", errors="replace"), f"cached ({exc})"
+        return "", f"error: {exc}"
 
     if cache_ok:
         return cached_ics.read_text(encoding="utf-8", errors="replace"), "cached"
@@ -1679,19 +2308,42 @@ def resolve_configured_ics_url(cli_url: str) -> str:
     return str(cfg.get("icsUrl", "") or "").strip()
 
 
+_sync_pool_lock = threading.Lock()
+_sync_pool: concurrent.futures.ThreadPoolExecutor | None = None
+
+
+def _get_sync_pool() -> concurrent.futures.ThreadPoolExecutor:
+    global _sync_pool
+    with _sync_pool_lock:
+        if _sync_pool is None:
+            _sync_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            atexit.register(_shutdown_sync_pool)
+        return _sync_pool
+
+
+def _shutdown_sync_pool() -> None:
+    global _sync_pool
+    with _sync_pool_lock:
+        pool = _sync_pool
+        _sync_pool = None
+    if pool is not None:
+        pool.shutdown(wait=False)
+
+
 def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 120) -> dict[str, Any]:
+    if hasattr(time, "tzset"):
+        time.tzset()
     now = dt.datetime.now().astimezone()
     local_tz = now.tzinfo or dt.timezone.utc
     window_start = (now - dt.timedelta(days=days_back)).replace(hour=0, minute=0, second=0, microsecond=0)
     window_end = (now + dt.timedelta(days=days_ahead)).replace(hour=23, minute=59, second=59, microsecond=0)
 
     effective_url = resolve_configured_ics_url(ics_url)
-    # The ICS download runs at the same time as the M365 requests: both wait
-    # on the network most of the time.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        ics_job = pool.submit(fetch_ics_text, effective_url)
-        m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
-        ics_text, sync_state = ics_job.result()
+    # The ICS download runs concurrently with the M365 requests on a reused worker.
+    pool = _get_sync_pool()
+    ics_job = pool.submit(fetch_ics_text, effective_url)
+    m365_events, m365_state = fetch_omaoutlook_m365_events(local_tz, window_start, window_end)
+    ics_text, ics_state = ics_job.result()
 
     events: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -1714,14 +2366,21 @@ def collect_payload(ics_url: str = "", days_back: int = 120, days_ahead: int = 1
             seen_keys.setdefault(ekey, origin)
             events.append(ev)
 
-    # Live M365 events go first so they win de-duplication: unlike the ICS
-    # feed, they carry the WebLink that opens the item in Outlook.
-    if m365_events:
-        add_unique(m365_events, "live")
+    ics_events = parse_ics_events(ics_text, window_start, window_end) if ics_text else []
 
-    if ics_text:
-        add_unique(parse_ics_events(ics_text, window_start, window_end), "ics")
-    ics_state = sync_state
+    # Rank live sources ahead of cached sources during deduplication; on a tie,
+    # M365 goes first because it carries WebLink, attendees, and HTML bodies.
+    if state_rank(ics_state) > state_rank(m365_state):
+        if ics_events:
+            add_unique(ics_events, "ics")
+        if m365_events:
+            add_unique(m365_events, "m365")
+    else:
+        if m365_events:
+            add_unique(m365_events, "m365")
+        if ics_events:
+            add_unique(ics_events, "ics")
+
     sync_state = combine_sync_states(ics_state, m365_state)
 
     add_unique(load_omaoutlook_calendar(local_tz, window_start, window_end), "omaoutlook")
@@ -1769,8 +2428,11 @@ def serve(stdin: Any = None, stdout: Any = None) -> int:
             answer = collect_payload(ics_url=str(request.get("icsUrl") or ""))
         except Exception as exc:
             answer = {"error": f"{type(exc).__name__}: {exc}"}
-        stdout.write(json.dumps(answer) + "\n")
-        stdout.flush()
+        try:
+            stdout.write(json.dumps(answer) + "\n")
+            stdout.flush()
+        except BrokenPipeError:
+            return 0
     return 0
 
 
@@ -1807,6 +2469,10 @@ def main(argv: list[str] | None = None) -> int:
         paste_ics_from_clipboard()
 
     if args.set_ics_url is not None:
+        _, err = validate_ics_url(args.set_ics_url, allow_empty=True)
+        if err:
+            sys.stderr.write(f"error: {err}\n")
+            return 1
         cfg_file = config_dir() / "m365.json"
         cfg = read_json_safe(cfg_file)
         cfg["icsUrl"] = args.set_ics_url.strip()
@@ -1824,7 +2490,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     payload = collect_payload(ics_url=args.ics_url)
-    sys.stdout.write(json.dumps(payload) + "\n")
+    try:
+        sys.stdout.write(json.dumps(payload) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        return 0
     return 0
 
 

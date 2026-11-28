@@ -138,6 +138,7 @@ class TestPluginStructure(unittest.TestCase):
             i = 0
             n = len(content)
             line = 1
+            prev_sig = ""
             while i < n:
                 c = content[i]
                 if c == "\n":
@@ -156,6 +157,23 @@ class TestPluginStructure(unittest.TestCase):
                             line += 1
                         i += 1
                     i += 2
+                elif c == "/" and prev_sig in ("", "(", "[", "{", ",", "=", ":", ";", "!", "&", "|", "?", "+", "-", "*", "%", "^", "~", "<", ">"):
+                    # Skip JS regex literal so quotes/braces inside /.../ do not confuse parsing
+                    i += 1
+                    in_class = False
+                    while i < n and content[i] != "\n":
+                        if content[i] == "\\":
+                            i += 2
+                            continue
+                        if content[i] == "[":
+                            in_class = True
+                        elif content[i] == "]":
+                            in_class = False
+                        elif content[i] == "/" and not in_class:
+                            i += 1
+                            break
+                        i += 1
+                    prev_sig = "/"
                 elif c in ('"', "'", "`"):
                     quote = c
                     i += 1
@@ -167,8 +185,10 @@ class TestPluginStructure(unittest.TestCase):
                                 line += 1
                             i += 1
                     i += 1
+                    prev_sig = quote
                 elif c == "{":
                     depth += 1
+                    prev_sig = "{"
                     i += 1
                 elif c == "}":
                     depth -= 1
@@ -177,8 +197,11 @@ class TestPluginStructure(unittest.TestCase):
                         0,
                         f"Premature closing brace in {rel_path} at line {line}",
                     )
+                    prev_sig = "}"
                     i += 1
                 else:
+                    if not c.isspace():
+                        prev_sig = c
                     i += 1
 
             self.assertEqual(
@@ -186,6 +209,163 @@ class TestPluginStructure(unittest.TestCase):
                 0,
                 f"Unclosed braces in {rel_path} (unclosed count: {depth})",
             )
+
+    def test_all_ui_text_has_explicit_format(self) -> None:
+        """Every Text {} block under ui/ must explicitly set textFormat:.
+        Text.StyledText is permitted only at the 2 sanitized blocks in
+        ui/components/EventDetailPopup.qml; all other Text elements must use
+        Text.PlainText so dynamic strings cannot render markup or fetch URLs."""
+        ui_dir = os.path.join(PROJECT_ROOT, "ui")
+        ui_qml_files = []
+        for walk_root, _, files in os.walk(ui_dir):
+            for fname in sorted(files):
+                if fname.endswith(".qml"):
+                    ui_qml_files.append(os.path.join(walk_root, fname))
+        self.assertGreater(len(ui_qml_files), 0, "No .qml files discovered under ui/")
+
+        styled_count = 0
+        violations: list[str] = []
+
+        for qml_path in sorted(ui_qml_files):
+            rel_path = os.path.relpath(qml_path, PROJECT_ROOT)
+            with open(qml_path, "r", encoding="utf-8") as f:
+                content = f.read()
+
+            # Strip comments while preserving newlines for accurate line numbers.
+            stripped = self._strip_qml_comments_preserve_lines(content)
+
+            for m in re.finditer(r"(?<![A-Za-z0-9_.])Text\s*\{", stripped):
+                start_line = stripped.count("\n", 0, m.start()) + 1
+                body_start = m.end()
+                body_end = self._find_matching_brace(stripped, body_start - 1)
+                self.assertIsNotNone(body_end, f"Unclosed Text block at {rel_path}:{start_line}")
+                top_level_body = self._extract_top_level_block(stripped[body_start:body_end])
+                fmt_match = re.search(r"(?<![A-Za-z0-9_])textFormat\s*:\s*([^\n;]+)", top_level_body)
+                if not fmt_match:
+                    violations.append(f"{rel_path}:{start_line} missing explicit textFormat:")
+                    continue
+                fmt_expr = fmt_match.group(1).strip()
+                if "Text.StyledText" in fmt_expr:
+                    if rel_path != "ui/components/EventDetailPopup.qml":
+                        violations.append(f"{rel_path}:{start_line} uses Text.StyledText outside EventDetailPopup.qml")
+                    else:
+                        styled_count += 1
+                        self.assertIn(
+                            "sanitizeRichHtml",
+                            top_level_body,
+                            f"{rel_path}:{start_line} uses Text.StyledText without sanitizeRichHtml",
+                        )
+                elif "Text.PlainText" not in fmt_expr:
+                    violations.append(f"{rel_path}:{start_line} must use Text.PlainText (got: {fmt_expr})")
+
+        self.assertEqual(violations, [], "Text elements without valid explicit textFormat:\n" + "\n".join(violations))
+        self.assertEqual(styled_count, 2, f"Expected exactly 2 sanitized StyledText blocks in EventDetailPopup.qml, found {styled_count}")
+
+    @staticmethod
+    def _strip_qml_comments_preserve_lines(content: str) -> str:
+        out: list[str] = []
+        i = 0
+        n = len(content)
+        while i < n:
+            c = content[i]
+            if c == "/" and i + 1 < n and content[i + 1] == "/":
+                while i < n and content[i] != "\n":
+                    out.append(" ")
+                    i += 1
+            elif c == "/" and i + 1 < n and content[i + 1] == "*":
+                out.append("  ")
+                i += 2
+                while i + 1 < n and not (content[i] == "*" and content[i + 1] == "/"):
+                    out.append("\n" if content[i] == "\n" else " ")
+                    i += 1
+                if i + 1 < n:
+                    out.append("  ")
+                    i += 2
+            elif c in ('"', "'", "`"):
+                quote = c
+                out.append(c)
+                i += 1
+                while i < n and content[i] != quote:
+                    if content[i] == "\\" and i + 1 < n:
+                        out.append(content[i:i + 2])
+                        i += 2
+                    else:
+                        out.append(content[i])
+                        i += 1
+                if i < n:
+                    out.append(content[i])
+                    i += 1
+            else:
+                out.append(c)
+                i += 1
+        return "".join(out)
+
+    @staticmethod
+    def _find_matching_brace(text: str, open_idx: int) -> int | None:
+        depth = 0
+        i = open_idx
+        n = len(text)
+        while i < n:
+            c = text[i]
+            if c in ('"', "'", "`"):
+                quote = c
+                i += 1
+                while i < n and text[i] != quote:
+                    if text[i] == "\\":
+                        i += 2
+                    else:
+                        i += 1
+                i += 1
+            elif c == "{":
+                depth += 1
+                i += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+                i += 1
+            else:
+                i += 1
+        return None
+
+    @staticmethod
+    def _extract_top_level_block(body: str) -> str:
+        """Keep only characters at brace depth 0 (exclude nested child items)."""
+        out: list[str] = []
+        depth = 0
+        i = 0
+        n = len(body)
+        while i < n:
+            c = body[i]
+            if c in ('"', "'", "`"):
+                quote = c
+                if depth == 0:
+                    out.append(c)
+                i += 1
+                while i < n and body[i] != quote:
+                    if body[i] == "\\" and i + 1 < n:
+                        if depth == 0:
+                            out.append(body[i:i + 2])
+                        i += 2
+                    else:
+                        if depth == 0:
+                            out.append(body[i])
+                        i += 1
+                if i < n:
+                    if depth == 0:
+                        out.append(body[i])
+                    i += 1
+            elif c == "{":
+                depth += 1
+                i += 1
+            elif c == "}":
+                depth = max(0, depth - 1)
+                i += 1
+            else:
+                if depth == 0:
+                    out.append(c)
+                i += 1
+        return "".join(out)
 
     def test_event_text_is_plain(self) -> None:
         """Event titles, locations and organizers come from invites: a Text

@@ -6,9 +6,11 @@ After=graphical-session.target
 
 [Service]
 Type=simple
+UMask=0077
+TimeoutStopSec=5
 ExecStart=/usr/bin/surfaced
 # SIGHUP reads config.toml again after a hand edit.
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/usr/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 

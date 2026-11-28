@@ -6,22 +6,37 @@
 
 var MAX_TEXT = 200
 
-// The tasks of todo.json that are usable; anything else is dropped.
+// The tasks of todo.json (or a plain array of tasks) that are usable; anything else is dropped.
 function normalize(raw) {
-  var list = raw && Array.isArray(raw.tasks) ? raw.tasks : (Array.isArray(raw) ? raw : [])
+  var list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.tasks) ? raw.tasks : [])
   var out = []
   var seen = {}
   for (var i = 0; i < list.length; i++) {
     var t = list[i]
-    if (!t || typeof t !== "object") continue
-    var text = String(t.text || "").trim().slice(0, MAX_TEXT)
-    var id = String(t.id || "")
+    if (!t || typeof t !== "object" || Array.isArray(t)) continue
+    var rawText = typeof t.text === "string" ? t.text : ""
+    var rawId = (typeof t.id === "string" || (typeof t.id === "number" && isFinite(t.id))) ? String(t.id) : ""
+    var text = rawText.trim().slice(0, MAX_TEXT)
+    var id = rawId.trim()
     if (!text || !id || seen[id]) continue
     seen[id] = true
-    out.push({ id: id, text: text, done: t.done === true,
-               createdMs: Number(t.createdMs) || 0, doneMs: Number(t.doneMs) || 0 })
+    var done = t.done === true
+    var created = Number(t.createdMs)
+    var doneAt = Number(t.doneMs)
+    out.push({
+      id: id,
+      text: text,
+      done: done,
+      createdMs: (isFinite(created) && created >= 0) ? created : 0,
+      doneMs: (done && isFinite(doneAt) && doneAt >= 0) ? doneAt : 0
+    })
   }
   return out
+}
+
+function _validNow(nowMs) {
+  var n = Number(nowMs)
+  return (isFinite(n) && n > 0) ? n : Date.now()
 }
 
 // A new open task goes to the top of the list. Empty text adds nothing.
@@ -29,7 +44,7 @@ function addTask(tasks, text, nowMs) {
   var clean = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT)
   var list = normalize(tasks)
   if (!clean) return list
-  var now = Number(nowMs) || Date.now()
+  var now = _validNow(nowMs)
   var id = "task-" + now
   var n = 1
   while (list.some(function(t) { return t.id === id })) id = "task-" + now + "-" + (n++)
@@ -40,7 +55,7 @@ function toggleTask(tasks, id, nowMs) {
   return normalize(tasks).map(function(t) {
     if (t.id !== String(id)) return t
     var done = !t.done
-    return { id: t.id, text: t.text, done: done, createdMs: t.createdMs, doneMs: done ? (Number(nowMs) || Date.now()) : 0 }
+    return { id: t.id, text: t.text, done: done, createdMs: t.createdMs, doneMs: done ? _validNow(nowMs) : 0 }
   })
 }
 

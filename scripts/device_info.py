@@ -17,6 +17,7 @@ from typing import Any
 DMI = Path("/sys/class/dmi/id")
 POWER_SUPPLY = Path("/sys/class/power_supply")
 PLATFORM_PROFILE = Path("/sys/firmware/acpi/platform_profile")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def read(path: Path) -> str:
@@ -41,7 +42,7 @@ def au_date(dmi_date: str) -> str:
         d = dt.datetime.strptime(dmi_date, "%m/%d/%Y")
     except ValueError:
         return dmi_date
-    return f"{d.day} {d.strftime('%b')} {d.year}"
+    return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
 
 
 def dmi_info(root: Path = DMI) -> dict[str, str]:
@@ -61,7 +62,7 @@ def laptop_battery(root: Path = POWER_SUPPLY) -> dict[str, Any] | None:
         # Capacity in µWh (energy_*) or µAh (charge_*): the ratio is the same.
         full = read_int(supply / "energy_full")
         design = read_int(supply / "energy_full_design")
-        if full < 0 or design < 0:
+        if full <= 0 or design <= 0:
             full = read_int(supply / "charge_full")
             design = read_int(supply / "charge_full_design")
         health = round(full * 100 / design) if full > 0 and design > 0 else -1

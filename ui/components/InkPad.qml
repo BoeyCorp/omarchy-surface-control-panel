@@ -1,6 +1,7 @@
 import QtQuick 6.11
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import "../theme"
 import "../../model/SurfaceModel.js" as SurfaceModel
@@ -47,14 +48,13 @@ ColumnLayout {
 
   spacing: Style.space(10)
 
-  Component.onCompleted: Quickshell.execDetached(["mkdir", "-p", root.notesDir])
-
   // ---------------------------------------------------------------- toolbar
-  RowLayout {
+  Flow {
     Layout.fillWidth: true
-    spacing: Style.space(10)
+    spacing: Style.space(8)
 
     ChoiceChips {
+      width: implicitWidth
       options: [{ value: "3", label: "Fine" }, { value: "6", label: "Medium" }, { value: "12", label: "Bold" }]
       value: String(root.strokeWidth)
       onChosen: function(v) { root.strokeWidth = Number(v) }
@@ -62,6 +62,7 @@ ColumnLayout {
 
     ChoiceChips {
       visible: root.curveChips && !!root.svc
+      width: implicitWidth
       options: [{ value: "0.6", label: "Soft" }, { value: "1", label: "Normal" }, { value: "1.8", label: "Firm" }]
       value: String(root.firmness)
       onChosen: function(v) { root.svc.setPenFeel("firmness", Number(v)) }
@@ -69,60 +70,95 @@ ColumnLayout {
 
     ChoiceChips {
       visible: root.curveChips && !!root.svc
+      width: implicitWidth
       options: [{ value: "0", label: "Tilt off" }, { value: "1", label: "Shade" }, { value: "2", label: "Broad" }]
       value: String(root.tiltShade)
       onChosen: function(v) { root.svc.setPenFeel("tiltShade", Number(v)) }
     }
 
     Row {
-      spacing: Style.space(6)
+      spacing: Style.space(2)
       Repeater {
         model: [Color.accent, ThemeColors.green, ThemeColors.yellow, Color.urgent, Color.foreground]
-        delegate: Rectangle {
-          width: Style.space(30)
-          height: width
-          radius: width / 2
-          color: modelData
-          border.width: String(root.inkColor) === String(modelData) ? 3 : 1
-          border.color: String(root.inkColor) === String(modelData) ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.3)
+        delegate: Item {
+          width: Style.space(40)
+          height: Style.space(40)
+          Rectangle {
+            anchors.centerIn: parent
+            width: Style.space(28)
+            height: width
+            radius: width / 2
+            color: modelData
+            border.width: String(root.inkColor) === String(modelData) ? 3 : 1
+            border.color: String(root.inkColor) === String(modelData) ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.3)
+          }
           MouseArea { anchors.fill: parent; onClicked: root.inkColor = modelData }
         }
       }
     }
 
-    Item { Layout.fillWidth: true }
+    Rectangle {
+      readonly property bool canUndo: ink.strokeCount > 0 || ink.canRestoreClear
+      width: undoText.implicitWidth + Style.space(22)
+      height: Style.space(38)
+      radius: Style.space(6)
+      opacity: canUndo ? 1 : 0.4
+      color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, undoArea.pressed ? 0.18 : 0.07)
+      border.width: 1
+      border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18)
+      Text {
+        id: undoText
+        anchors.centerIn: parent
+        text: "Undo"
+        textFormat: Text.PlainText
+        color: root.fg
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+      MouseArea {
+        id: undoArea
+        anchors.fill: parent
+        enabled: parent.canUndo
+        onClicked: ink.undo()
+      }
+    }
 
-    Repeater {
-      model: [
-        { label: "Undo", act: "undo" },
-        { label: "Clear", act: "clear" },
-        { label: "Save PNG", act: "save" }
-      ]
-      delegate: Rectangle {
-        Layout.preferredHeight: Style.space(34)
-        Layout.preferredWidth: actText.implicitWidth + Style.space(22)
-        radius: Style.space(6)
-        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, actArea.pressed ? 0.18 : 0.07)
-        border.width: 1
-        border.color: modelData.act === "save" ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18)
-        Text {
-          id: actText
-          anchors.centerIn: parent
-          text: modelData.label
-          color: modelData.act === "save" ? Color.accent : root.fg
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          font.bold: true
-        }
-        MouseArea {
-          id: actArea
-          anchors.fill: parent
-          onClicked: {
-            if (modelData.act === "undo") ink.undo()
-            else if (modelData.act === "clear") ink.clear()
-            else root.save()
-          }
-        }
+    ConfirmActionButton {
+      width: implicitWidth
+      height: Style.space(38)
+      idleText: "Clear"
+      armedText: "Clear?"
+      idleTint: root.fg
+      armedTint: Color.urgent
+      idleFillAlpha: 0.07
+      idleBorderAlpha: 0.18
+      horizontalPadding: Style.space(22)
+      enabled: ink.strokeCount > 0
+      onConfirmed: ink.clear()
+    }
+
+    Rectangle {
+      width: saveText.implicitWidth + Style.space(22)
+      height: Style.space(38)
+      radius: Style.space(6)
+      color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, saveArea.pressed ? 0.18 : 0.07)
+      border.width: 1
+      border.color: Color.accent
+      Text {
+        id: saveText
+        anchors.centerIn: parent
+        text: "Save PNG"
+        textFormat: Text.PlainText
+        color: Color.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+      MouseArea {
+        id: saveArea
+        anchors.fill: parent
+        onClicked: root.save()
       }
     }
   }
@@ -141,15 +177,33 @@ ColumnLayout {
     when: !!root.daemon
   }
 
+  Process {
+    id: saveDirProc
+    property string pendingPath: ""
+    command: ["mkdir", "-p", root.notesDir]
+    onExited: function(code) {
+      var path = pendingPath
+      pendingPath = ""
+      if (!path) return
+      if (code !== 0) {
+        Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
+          "Note not saved", "Could not create " + root.notesDir])
+        return
+      }
+      // Grab the card, not the canvas: the canvas is transparent, so a PNG of
+      // it alone has no background.
+      paper.grabToImage(function(result) {
+        var ok = result.saveToFile(path)
+        Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
+          ok ? "Note saved" : "Note not saved", ok ? path : ("Could not write " + path)])
+      })
+    }
+  }
+
   function save() {
-    var path = root.notesDir + "/surface-note-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
-    // Grab the card, not the canvas: the canvas is transparent, so a PNG of
-    // it alone has no background.
-    paper.grabToImage(function(result) {
-      var ok = result.saveToFile(path)
-      Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel",
-        ok ? "Note saved" : "Note not saved", ok ? path : ("Could not write " + path)])
-    })
+    if (saveDirProc.running) return
+    saveDirProc.pendingPath = root.notesDir + "/surface-note-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
+    saveDirProc.running = true
   }
 
   // ----------------------------------------------------------------- canvas
@@ -167,11 +221,23 @@ ColumnLayout {
       id: ink
       anchors.fill: parent
 
+      readonly property int maxStrokes: 2000
       // strokes: [{color, erase, points: [{x, y, w}]}]
       property var strokes: []
+      property var clearedStrokes: null
+      property int strokeCount: 0
+      property bool canRestoreClear: false
       property var pending: []
       property bool fullRedraw: true
       property var current: null
+      // Active-pointer lock ("pen" | "eraser" | "touch" | "") so a resting
+      // palm never interrupts or overwrites an active stylus stroke.
+      property string activePointer: ""
+
+      function syncCounts() {
+        strokeCount = strokes.length
+        canRestoreClear = !!(clearedStrokes && clearedStrokes.length > 0)
+      }
 
       function redraw() {
         fullRedraw = true
@@ -180,24 +246,43 @@ ColumnLayout {
       }
 
       function clear() {
+        if (strokes.length === 0) return
+        clearedStrokes = strokes.slice()
         strokes = []
         current = null
+        activePointer = ""
+        syncCounts()
         redraw()
       }
 
       function undo() {
+        if (strokes.length === 0 && clearedStrokes && clearedStrokes.length > 0) {
+          strokes = clearedStrokes
+          clearedStrokes = null
+          current = null
+          syncCounts()
+          redraw()
+          return
+        }
         if (strokes.length === 0) return
         strokes.pop()
         current = null
+        syncCounts()
         redraw()
       }
 
       // `pen` is true for the pen tip: only the pen tip uses tilt.
       function begin(pos, pressure, erase, pen) {
+        clearedStrokes = null
         var w = erase ? root.strokeWidth * 4
           : pen ? root.penWidth(pressure) : SurfaceModel.pressureWidth(root.strokeWidth, pressure, root.firmness, root.minWidth)
         current = { color: String(root.inkColor), erase: erase, pen: !!pen, points: [{ x: pos.x, y: pos.y, w: w }] }
+        if (strokes.length >= maxStrokes) {
+          strokes.shift()
+          fullRedraw = true
+        }
         strokes.push(current)
+        syncCounts()
         // A dot, so a tap still leaves a mark.
         pending.push({ color: current.color, erase: erase, from: { x: pos.x, y: pos.y }, to: { x: pos.x + 0.1, y: pos.y + 0.1 }, w: w })
         requestPaint()
@@ -256,8 +341,17 @@ ColumnLayout {
         id: penTip
         acceptedDevices: PointerDevice.Stylus
         acceptedPointerTypes: PointerDevice.Pen
-        onActiveChanged: active ? ink.begin(point.position, point.pressure, false, true) : ink.end()
-        onPointChanged: if (active) {
+        onActiveChanged: {
+          if (active) {
+            if (ink.activePointer === "touch") ink.end()
+            ink.activePointer = "pen"
+            ink.begin(point.position, point.pressure, false, true)
+          } else if (ink.activePointer === "pen") {
+            ink.end()
+            ink.activePointer = ""
+          }
+        }
+        onPointChanged: if (active && ink.activePointer === "pen") {
           root.lastPressure = point.pressure
           pressureGauge.add(point.pressure)
           tiltGauge.add(root.tiltAngle / 90)
@@ -269,24 +363,45 @@ ColumnLayout {
       PointHandler {
         acceptedDevices: PointerDevice.Stylus
         acceptedPointerTypes: PointerDevice.Eraser
-        onActiveChanged: active ? ink.begin(point.position, 1, true) : ink.end()
-        onPointChanged: if (active) ink.extend(point.position, 1)
+        onActiveChanged: {
+          if (active) {
+            if (ink.activePointer === "touch") ink.end()
+            ink.activePointer = "eraser"
+            ink.begin(point.position, 1, true, false)
+          } else if (ink.activePointer === "eraser") {
+            ink.end()
+            ink.activePointer = ""
+          }
+        }
+        onPointChanged: if (active && ink.activePointer === "eraser") ink.extend(point.position, 1)
       }
 
-      // Finger or mouse: a fixed medium pressure.
+      // Finger or mouse: a fixed medium pressure; ignored while stylus is active.
       PointHandler {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen
-        onActiveChanged: active ? ink.begin(point.position, 0.6, false) : ink.end()
-        onPointChanged: if (active) ink.extend(point.position, 0.6)
+        onActiveChanged: {
+          if (active) {
+            if (ink.activePointer !== "") return
+            ink.activePointer = "touch"
+            ink.begin(point.position, 0.6, false, false)
+          } else if (ink.activePointer === "touch") {
+            ink.end()
+            ink.activePointer = ""
+          }
+        }
+        onPointChanged: if (active && ink.activePointer === "touch") ink.extend(point.position, 0.6)
       }
     }
 
     Text {
       anchors.centerIn: parent
-      visible: ink.strokes.length === 0
+      width: parent.width - Style.space(24)
+      visible: ink.strokeCount === 0
       text: "Draw here with the Surface Pen. Press harder for a thicker line."
         + (root.tiltShade > 0 && root.tiltError === "" ? "\nLean the pen to shade with its side." : "")
         + "\nTurn the pen over to erase."
+      textFormat: Text.PlainText
+      wrapMode: Text.WordWrap
       horizontalAlignment: Text.AlignHCenter
       color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
       font.family: Style.font.family
@@ -317,6 +432,7 @@ ColumnLayout {
       Layout.preferredWidth: Style.space(110)
       Text {
         text: gauge.title
+        textFormat: Text.PlainText
         color: gauge.tint
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -324,6 +440,7 @@ ColumnLayout {
       }
       Text {
         text: gauge.valueText
+        textFormat: Text.PlainText
         color: root.fg
         font.family: Style.font.family
         font.pixelSize: Style.font.title
@@ -345,13 +462,17 @@ ColumnLayout {
         anchors.fill: parent
         anchors.margins: 2
         visible: gauge.note === ""
+        property color strokeTint: gauge.tint
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onStrokeTintChanged: requestPaint()
 
         onPaint: {
           var ctx = getContext("2d")
           ctx.clearRect(0, 0, width, height)
           var samples = gauge.samples
           if (samples.length < 2) return
-          ctx.strokeStyle = String(gauge.tint)
+          ctx.strokeStyle = String(plot.strokeTint)
           ctx.lineWidth = 2
           ctx.beginPath()
           var dx = width / 239
@@ -370,6 +491,7 @@ ColumnLayout {
         anchors.margins: Style.space(6)
         visible: gauge.note !== ""
         text: gauge.note
+        textFormat: Text.PlainText
         wrapMode: Text.WordWrap
         verticalAlignment: Text.AlignVCenter
         color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6)

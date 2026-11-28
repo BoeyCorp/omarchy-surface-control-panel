@@ -5,9 +5,9 @@ import "../theme"
 import "../../model/CalendarModel.js" as CalendarModel
 
 // Microsoft 365 Calendar tab.
-// Left: mini month (the shown week is banded) and the selected day's events.
-// Right: a week time grid with coloured event blocks. Tap a block or a row to
-// open the event details popup.
+// Left (or top on narrow/portrait screens): mini month (the shown week is banded)
+// and the selected day's events. Right (or bottom): a week time grid with
+// coloured event blocks. Tap a block or a row to open the event details popup.
 Item {
   id: root
 
@@ -15,6 +15,9 @@ Item {
 
   property int viewYear: new Date().getFullYear()
   property int viewMonth: new Date().getMonth()
+
+  readonly property bool narrow: root.width < Style.space(1080)
+  readonly property var formatLocale: Qt.locale(typeof I18n !== "undefined" && I18n && I18n.formatLocale ? I18n.formatLocale : "en-US")
 
   readonly property double nowMs: calendarService ? calendarService.nowMs : Date.now()
   readonly property string todayKey: CalendarModel.dateKeyFromDate(new Date(root.nowMs))
@@ -109,7 +112,7 @@ Item {
         key: k,
         startMs: d.getTime(),
         endMs: next.getTime(),
-        label: Qt.formatDate(d, "ddd") + " " + d.getDate(),
+        label: d.toLocaleDateString(root.formatLocale, "ddd") + " " + d.getDate(),
         isToday: k === root.todayKey,
         isSelected: k === root.selectedKey
       })
@@ -124,8 +127,8 @@ Item {
     var b = new Date(weekDays[6].startMs)
     if (a.getMonth() === b.getMonth()) return root.monthNames[a.getMonth()] + " " + a.getFullYear()
     if (a.getFullYear() === b.getFullYear())
-      return Qt.formatDate(a, "MMM") + " – " + Qt.formatDate(b, "MMM") + " " + b.getFullYear()
-    return Qt.formatDate(a, "MMM yyyy") + " – " + Qt.formatDate(b, "MMM yyyy")
+      return a.toLocaleDateString(root.formatLocale, "MMM") + " – " + b.toLocaleDateString(root.formatLocale, "MMM") + " " + b.getFullYear()
+    return a.toLocaleDateString(root.formatLocale, "MMM yyyy") + " – " + b.toLocaleDateString(root.formatLocale, "MMM yyyy")
   }
 
   readonly property string tzLabel: {
@@ -225,7 +228,7 @@ Item {
     return list
   }
 
-  readonly property var monthCells: CalendarModel.buildMonthGrid(root.viewYear, root.viewMonth, root.selectedKey, root.eventsByDate)
+  readonly property var monthCells: CalendarModel.buildMonthGrid(root.viewYear, root.viewMonth, root.selectedKey, root.eventsByDate, root.todayKey)
 
   // ---------- view sync ----------
 
@@ -243,12 +246,17 @@ Item {
     if (viewMonth === 11) { viewMonth = 0; viewYear += 1 } else { viewMonth += 1 }
   }
 
-  // Scroll the grid to now (this week) or to the first event of the week.
+  // Scroll the grid to now (this week) or to the first event of the week,
+  // and keep the selected day in view when the week grid scrolls horizontally.
   function autoScroll() {
     if (!gridFlick || gridFlick.height <= 0) return
     var hour = 7.5
     var today = null
-    for (var i = 0; i < root.weekDays.length; i++) if (root.weekDays[i].isToday) today = root.weekDays[i]
+    var selIdx = 0
+    for (var i = 0; i < root.weekDays.length; i++) {
+      if (root.weekDays[i].isToday) today = root.weekDays[i]
+      if (root.weekDays[i].isSelected) selIdx = i
+    }
     if (today) {
       hour = root.hourOf(root.nowMs, today) - 1.5
     } else {
@@ -263,6 +271,13 @@ Item {
     }
     var maxY = Math.max(0, gridFlick.contentHeight - gridFlick.height)
     gridFlick.contentY = Math.max(0, Math.min(maxY, root.gridTopPad + hour * root.hourHeight))
+    var maxX = Math.max(0, gridFlick.contentWidth - gridFlick.width)
+    if (maxX > 0) {
+      var targetX = selIdx * (mainColumn.colW + root.dayGap) - (mainColumn.areaWidth - mainColumn.colW) / 2
+      gridFlick.contentX = Math.max(0, Math.min(maxX, targetX))
+    } else {
+      gridFlick.contentX = 0
+    }
     gridFlick.autoScrolled = true
   }
 
@@ -280,8 +295,8 @@ Item {
     id: cb
     property string glyph: ""
     signal tapped()
-    implicitWidth: Style.space(32)
-    implicitHeight: Style.space(32)
+    implicitWidth: Style.space(38)
+    implicitHeight: Style.space(38)
     radius: width / 2
     color: cbArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18) : "transparent"
     border.width: 1
@@ -290,6 +305,7 @@ Item {
     Text {
       anchors.centerIn: parent
       text: cb.glyph
+      textFormat: Text.PlainText
       color: root.fg
       font.family: Style.font.family
       font.pixelSize: Style.font.title
@@ -305,8 +321,8 @@ Item {
     property bool filled: false
     property color tint: root.fg
     signal tapped()
-    implicitWidth: pbText.implicitWidth + Style.space(20)
-    implicitHeight: Style.space(32)
+    implicitWidth: pbText.implicitWidth + Style.space(22)
+    implicitHeight: Style.space(38)
     radius: Style.space(6)
     color: filled
       ? (pbArea.pressed ? Qt.darker(tint, 1.2) : tint)
@@ -318,6 +334,7 @@ Item {
       id: pbText
       anchors.centerIn: parent
       text: pb.label
+      textFormat: Text.PlainText
       color: pb.filled ? Color.background : pb.tint
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
@@ -329,21 +346,28 @@ Item {
 
   // ---------- layout ----------
 
-  RowLayout {
+  GridLayout {
     anchors.fill: parent
-    spacing: Style.space(14)
+    columns: root.narrow ? 1 : 2
+    columnSpacing: Style.space(14)
+    rowSpacing: Style.space(14)
 
-    // ===== Left sidebar =====
-    ColumnLayout {
-      Layout.fillHeight: true
-      Layout.preferredWidth: Math.round(root.width * 0.3)
-      Layout.maximumWidth: Math.round(root.width * 0.3)
-      spacing: Style.space(14)
+    // ===== Sidebar (left when wide, top strip when narrow/portrait) =====
+    GridLayout {
+      columns: root.narrow ? 2 : 1
+      columnSpacing: Style.space(12)
+      rowSpacing: Style.space(14)
+      Layout.fillWidth: root.narrow
+      Layout.fillHeight: !root.narrow
+      Layout.preferredWidth: root.narrow ? -1 : Math.round(root.width * 0.3)
+      Layout.maximumWidth: root.narrow ? root.width : Math.round(root.width * 0.3)
+      Layout.preferredHeight: root.narrow ? monthCard.implicitHeight : -1
 
       // Mini month
       Rectangle {
         id: monthCard
         Layout.fillWidth: true
+        Layout.preferredHeight: monthColumn.implicitHeight + Style.space(28)
         implicitHeight: monthColumn.implicitHeight + Style.space(28)
         radius: root.cardRadius
         color: root.cardColor
@@ -365,6 +389,7 @@ Item {
             Text {
               Layout.fillWidth: true
               text: (root.monthNames[root.viewMonth] + " " + root.viewYear).toUpperCase()
+              textFormat: Text.PlainText
               color: root.accentText
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -384,6 +409,7 @@ Item {
                 width: monthColumn.width / 7
                 horizontalAlignment: Text.AlignHCenter
                 text: modelData
+                textFormat: Text.PlainText
                 color: root.secondaryText
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
@@ -409,7 +435,7 @@ Item {
                   return false
                 }
                 width: monthColumn.width
-                height: Style.space(34)
+                height: Style.space(36)
 
                 // Band behind the week that the grid shows.
                 Rectangle {
@@ -443,6 +469,7 @@ Item {
                       Text {
                         anchors.centerIn: parent
                         text: cell ? String(cell.day) : ""
+                        textFormat: Text.PlainText
                         color: !cell ? root.fg
                           : (cell.isSelected ? Color.background
                             : (cell.inMonth ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)))
@@ -479,6 +506,7 @@ Item {
       Rectangle {
         Layout.fillWidth: true
         Layout.fillHeight: true
+        Layout.preferredHeight: root.narrow ? monthCard.implicitHeight : -1
         radius: root.cardRadius
         color: root.cardColor
         border.width: 1
@@ -496,7 +524,8 @@ Item {
               Layout.fillWidth: true
               text: root.selectedKey === root.todayKey
                 ? "EVENTS TODAY"
-                : "EVENTS • " + Qt.formatDate(root.dateFromKey(root.selectedKey), "ddd d MMM").toUpperCase()
+                : "EVENTS • " + root.dateFromKey(root.selectedKey).toLocaleDateString(root.formatLocale, "ddd d MMM").toUpperCase()
+              textFormat: Text.PlainText
               color: root.accentText
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -505,6 +534,7 @@ Item {
             }
             Text {
               text: root.dayList.length + (root.dayList.length === 1 ? " event" : " events")
+              textFormat: Text.PlainText
               color: root.secondaryText
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -524,7 +554,7 @@ Item {
               readonly property var ev: modelData
               readonly property bool past: Number(ev.endMs) <= root.nowMs
               width: dayListView.width
-              height: Style.space(36)
+              height: Style.space(40)
               radius: Style.space(6)
               color: rowArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12) : "transparent"
               border.width: 1
@@ -555,6 +585,7 @@ Item {
                 }
                 Text {
                   text: root.compactRange(ev)
+                  textFormat: Text.PlainText
                   color: root.secondaryText
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
@@ -572,6 +603,7 @@ Item {
               anchors.centerIn: parent
               visible: dayListView.count === 0
               text: "No events on this day."
+              textFormat: Text.PlainText
               color: root.secondaryText
               font.family: Style.font.family
               font.pixelSize: Style.font.body
@@ -597,7 +629,9 @@ Item {
         spacing: Style.space(10)
 
         readonly property real areaWidth: Math.max(0, width - root.gutterWidth)
-        readonly property real colW: Math.max(0, (areaWidth - root.dayGap * 6) / 7)
+        readonly property real colW: Math.max(Style.space(120), (areaWidth - root.dayGap * 6) / 7)
+        readonly property real daysTrackWidth: colW * 7 + root.dayGap * 6
+        readonly property bool horizontalScroll: daysTrackWidth > areaWidth + 1
 
         // Header: title, sync state, Today, week arrows
         RowLayout {
@@ -607,6 +641,7 @@ Item {
           Text {
             Layout.fillWidth: true
             text: "MICROSOFT 365 CALENDAR • " + root.weekTitle.toUpperCase()
+            textFormat: Text.PlainText
             color: root.accentText
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -643,13 +678,14 @@ Item {
           visible: detail !== ""
           Layout.fillWidth: true
           text: detail
+          textFormat: Text.PlainText
           color: Color.urgent
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
           elide: Text.ElideRight
         }
 
-        // Day pills
+        // Day pills (scrolls horizontally in sync with the time grid when narrow)
         Item {
           Layout.fillWidth: true
           Layout.preferredHeight: Style.space(40)
@@ -659,37 +695,46 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             text: root.tzLabel
+            textFormat: Text.PlainText
             color: root.secondaryText
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
           }
 
-          Row {
+          Item {
             x: root.gutterWidth
+            width: mainColumn.areaWidth
             height: parent.height
-            spacing: root.dayGap
+            clip: true
 
-            Repeater {
-              model: root.weekDays
-              delegate: Rectangle {
-                width: mainColumn.colW
-                height: parent.height
-                radius: Style.space(8)
-                color: modelData.isSelected ? root.fg
-                  : (pillArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14) : Color.background)
-                border.width: modelData.isToday && !modelData.isSelected ? 2 : 1
-                border.color: modelData.isToday && !modelData.isSelected ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
+            Row {
+              x: -gridFlick.contentX
+              height: parent.height
+              spacing: root.dayGap
 
-                Text {
-                  anchors.centerIn: parent
-                  text: modelData.label
-                  color: modelData.isSelected ? Color.background : (modelData.isToday ? Color.accent : root.fg)
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: modelData.isSelected || modelData.isToday
+              Repeater {
+                model: root.weekDays
+                delegate: Rectangle {
+                  width: mainColumn.colW
+                  height: parent.height
+                  radius: Style.space(8)
+                  color: modelData.isSelected ? root.fg
+                    : (pillArea.pressed ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14) : Color.background)
+                  border.width: modelData.isToday && !modelData.isSelected ? 2 : 1
+                  border.color: modelData.isToday && !modelData.isSelected ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
+
+                  Text {
+                    anchors.centerIn: parent
+                    text: modelData.label
+                    textFormat: Text.PlainText
+                    color: modelData.isSelected ? Color.background : (modelData.isToday ? Color.accent : root.fg)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: modelData.isSelected || modelData.isToday
+                  }
+
+                  MouseArea { id: pillArea; anchors.fill: parent; onClicked: root.selectDate(modelData.key) }
                 }
-
-                MouseArea { id: pillArea; anchors.fill: parent; onClicked: root.selectDate(modelData.key) }
               }
             }
           }
@@ -701,7 +746,7 @@ Item {
         Item {
           id: allDayStrip
           readonly property int maxRows: 3
-          readonly property real rowHeight: Style.space(24)
+          readonly property real rowHeight: Style.space(32)
           readonly property int rows: {
             var most = 0
             for (var d = 0; d < root.weekDays.length; d++)
@@ -718,77 +763,86 @@ Item {
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignRight
             text: "All day"
+            textFormat: Text.PlainText
             color: root.secondaryText
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
           }
 
-          Row {
+          Item {
             x: root.gutterWidth
+            width: mainColumn.areaWidth
             height: parent.height
-            spacing: root.dayGap
+            clip: true
 
-            Repeater {
-              model: root.weekDays
-              delegate: Column {
-                id: allDayDay
-                required property var modelData
-                readonly property var items: root.allDayFor(modelData)
-                readonly property bool overflow: items.length > allDayStrip.maxRows
-                readonly property var shown: overflow ? items.slice(0, allDayStrip.maxRows - 1) : items
-                width: mainColumn.colW
-                spacing: Style.space(2)
+            Row {
+              x: -gridFlick.contentX
+              height: parent.height
+              spacing: root.dayGap
 
-                Repeater {
-                  model: allDayDay.shown
-                  delegate: Rectangle {
-                    required property var modelData
+              Repeater {
+                model: root.weekDays
+                delegate: Column {
+                  id: allDayDay
+                  required property var modelData
+                  readonly property var items: root.allDayFor(modelData)
+                  readonly property bool overflow: items.length > allDayStrip.maxRows
+                  readonly property var shown: overflow ? items.slice(0, allDayStrip.maxRows - 1) : items
+                  width: mainColumn.colW
+                  spacing: Style.space(2)
+
+                  Repeater {
+                    model: allDayDay.shown
+                    delegate: Rectangle {
+                      required property var modelData
+                      width: allDayDay.width
+                      height: allDayStrip.rowHeight
+                      radius: Style.space(6)
+                      color: root.eventColor(modelData)
+
+                      Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: Style.space(8)
+                        anchors.rightMargin: Style.space(8)
+                        verticalAlignment: Text.AlignVCenter
+                        text: String(parent.modelData.title || "")
+                        textFormat: Text.PlainText
+                        color: Color.background
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                        elide: Text.ElideRight
+                      }
+
+                      MouseArea {
+                        anchors.fill: parent
+                        onClicked: if (root.calendarService) root.calendarService.showEventDetails(parent.modelData)
+                      }
+                    }
+                  }
+
+                  Rectangle {
+                    visible: allDayDay.overflow
                     width: allDayDay.width
                     height: allDayStrip.rowHeight
                     radius: Style.space(6)
-                    color: root.eventColor(modelData)
+                    color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, moreArea.pressed ? 0.2 : 0.1)
 
                     Text {
-                      anchors.fill: parent
-                      anchors.leftMargin: Style.space(8)
-                      anchors.rightMargin: Style.space(8)
-                      verticalAlignment: Text.AlignVCenter
-                      text: String(parent.modelData.title || "")
+                      anchors.centerIn: parent
+                      text: "+" + (allDayDay.items.length - allDayDay.shown.length) + " more"
                       textFormat: Text.PlainText
-                      color: Color.background
+                      color: root.fg
                       font.family: Style.font.family
                       font.pixelSize: Style.font.caption
                       font.bold: true
-                      elide: Text.ElideRight
                     }
 
                     MouseArea {
+                      id: moreArea
                       anchors.fill: parent
-                      onClicked: if (root.calendarService) root.calendarService.showEventDetails(parent.modelData)
+                      onClicked: root.selectDate(allDayDay.modelData.key)
                     }
-                  }
-                }
-
-                Rectangle {
-                  visible: allDayDay.overflow
-                  width: allDayDay.width
-                  height: allDayStrip.rowHeight
-                  radius: Style.space(6)
-                  color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, moreArea.pressed ? 0.2 : 0.1)
-
-                  Text {
-                    anchors.centerIn: parent
-                    text: "+" + (allDayDay.items.length - allDayDay.shown.length) + " more"
-                    color: root.fg
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    font.bold: true
-                  }
-
-                  MouseArea {
-                    id: moreArea
-                    anchors.fill: parent
-                    onClicked: root.selectDate(allDayDay.modelData.key)
                   }
                 }
               }
@@ -803,39 +857,25 @@ Item {
           Layout.fillWidth: true
           Layout.fillHeight: true
           clip: true
-          contentWidth: width
+          contentWidth: root.gutterWidth + mainColumn.daysTrackWidth
           contentHeight: root.gridTopPad * 2 + 24 * root.hourHeight
+          flickableDirection: mainColumn.horizontalScroll ? Flickable.AutoFlickIfNeeded : Flickable.VerticalFlick
           boundsBehavior: Flickable.StopAtBounds
           onHeightChanged: if (!autoScrolled && height > 0) root.autoScroll()
 
           Item {
-            width: gridFlick.width
+            width: gridFlick.contentWidth
             height: gridFlick.contentHeight
 
-            // Hour lines and labels
+            // Horizontal hour grid lines
             Repeater {
               model: 25
-              delegate: Item {
+              delegate: Rectangle {
+                x: root.gutterWidth - Style.space(6)
                 y: root.gridTopPad + index * root.hourHeight
-                width: parent.width
+                width: parent.width - x
                 height: 1
-
-                Rectangle {
-                  x: root.gutterWidth - Style.space(6)
-                  width: parent.width - x
-                  height: 1
-                  color: root.gridLine
-                }
-                Text {
-                  visible: index < 24
-                  width: root.gutterWidth - Style.space(12)
-                  anchors.verticalCenter: parent.verticalCenter
-                  horizontalAlignment: Text.AlignRight
-                  text: root.hourLabel(index)
-                  color: root.secondaryText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                }
+                color: root.gridLine
               }
             }
 
@@ -915,6 +955,7 @@ Item {
                           Layout.fillWidth: true
                           visible: block.height >= Style.space(36)
                           text: root.compactRange(block.ev)
+                          textFormat: Text.PlainText
                           color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.85)
                           font.family: Style.font.family
                           font.pixelSize: Style.font.caption
@@ -938,6 +979,7 @@ Item {
                               Text {
                                 anchors.centerIn: parent
                                 text: root.initials(modelData.name || modelData.email)
+                                textFormat: Text.PlainText
                                 color: block.tint
                                 font.family: Style.font.family
                                 font.pixelSize: Style.font.caption
@@ -950,6 +992,7 @@ Item {
                             leftPadding: Style.space(6)
                             anchors.verticalCenter: parent.verticalCenter
                             text: "+" + (block.people.length - 3)
+                            textFormat: Text.PlainText
                             color: Color.background
                             font.family: Style.font.family
                             font.pixelSize: Style.font.caption
@@ -993,28 +1036,58 @@ Item {
               }
             }
 
-            // Current time label in the gutter (this week only)
-            Rectangle {
-              readonly property var today: {
-                for (var i = 0; i < root.weekDays.length; i++) if (root.weekDays[i].isToday) return root.weekDays[i]
-                return null
-              }
-              visible: !!today
-              x: Style.space(4)
-              y: today ? root.gridTopPad + root.hourOf(root.nowMs, today) * root.hourHeight - height / 2 : 0
-              z: 11
-              width: root.gutterWidth - Style.space(8)
-              height: Style.space(18)
-              radius: Style.space(4)
-              color: root.nowColor
+            // Pinned left time gutter (stays fixed during horizontal scroll)
+            Item {
+              x: gridFlick.contentX
+              y: 0
+              width: root.gutterWidth - Style.space(4)
+              height: parent.height
+              z: 15
 
-              Text {
-                anchors.centerIn: parent
-                text: Qt.formatTime(new Date(root.nowMs), "h:mm AP")
+              Rectangle {
+                anchors.fill: parent
+                visible: gridFlick.contentX > 0
                 color: Color.background
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
+              }
+
+              Repeater {
+                model: 24
+                delegate: Text {
+                  y: root.gridTopPad + index * root.hourHeight - height / 2
+                  width: root.gutterWidth - Style.space(12)
+                  horizontalAlignment: Text.AlignRight
+                  text: root.hourLabel(index)
+                  textFormat: Text.PlainText
+                  color: root.secondaryText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              // Current time label in the gutter (this week only)
+              Rectangle {
+                readonly property var today: {
+                  for (var i = 0; i < root.weekDays.length; i++) if (root.weekDays[i].isToday) return root.weekDays[i]
+                  return null
+                }
+                visible: !!today
+                x: Style.space(4)
+                y: today ? root.gridTopPad + root.hourOf(root.nowMs, today) * root.hourHeight - height / 2 : 0
+                z: 16
+                width: root.gutterWidth - Style.space(8)
+                height: Style.space(18)
+                radius: Style.space(4)
+                color: root.nowColor
+
+                Text {
+                  anchors.centerIn: parent
+                  text: new Date(root.nowMs).toLocaleTimeString(root.formatLocale, "h:mm AP")
+                  textFormat: Text.PlainText
+                  color: Color.background
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
               }
             }
           }

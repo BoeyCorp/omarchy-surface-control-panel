@@ -30,6 +30,7 @@ Rectangle {
     Text {
       Layout.fillWidth: true
       text: root.title
+      textFormat: Text.PlainText
       color: Color.accent
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
@@ -39,6 +40,7 @@ Rectangle {
     Text {
       visible: root.trailing !== ""
       text: root.trailing
+      textFormat: Text.PlainText
       color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.72)
       font.family: Style.font.family
       font.pixelSize: Style.font.caption

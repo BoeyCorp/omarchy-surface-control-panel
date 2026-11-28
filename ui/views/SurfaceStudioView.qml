@@ -18,6 +18,10 @@ Item {
   readonly property bool configReady: !!(svc && svc.configReady)
   readonly property bool dialReady: !!(svc && svc.dialReady)
   readonly property string page: svc ? svc.studioPage : "device"
+  readonly property bool narrow: width < Style.space(1080)
+  readonly property bool compactDial: width < Style.space(1280)
+
+  signal focusRestoreRequested()
 
   readonly property color fg: Color.foreground
   readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.72)
@@ -50,22 +54,31 @@ Item {
     property string text: ""
     property bool primary: false
     signal clicked()
-    Layout.preferredHeight: Style.space(34)
+    Layout.preferredHeight: Style.space(38)
     Layout.preferredWidth: actionText.implicitWidth + Style.space(22)
+    Layout.maximumWidth: parent ? parent.width : Style.space(420)
     radius: Style.space(6)
     color: primary ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, actionArea.pressed ? 0.4 : 0.2)
       : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, actionArea.pressed ? 0.18 : 0.07)
     border.width: 1
     border.color: primary ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18)
     opacity: enabled ? 1 : 0.4
+    clip: true
     Text {
       id: actionText
-      anchors.centerIn: parent
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(10)
+      horizontalAlignment: Text.AlignHCenter
       text: action.text
+      textFormat: Text.PlainText
       color: action.primary ? Color.accent : root.fg
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
       font.bold: true
+      elide: Text.ElideRight
     }
     MouseArea { id: actionArea; anchors.fill: parent; enabled: action.enabled; onClicked: action.clicked() }
   }
@@ -78,6 +91,7 @@ Item {
     property var curve: function(x) { return x }
     property real marker: -1
     property color tint: Color.accent
+    property color gridFg: root.fg
     // Any change here draws the curve again.
     property var inputs: []
     Layout.fillWidth: true
@@ -85,6 +99,9 @@ Item {
     onInputsChanged: requestPaint()
     onMarkerChanged: requestPaint()
     onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
+    onTintChanged: requestPaint()
+    onGridFgChanged: requestPaint()
     onPaint: {
       var ctx = getContext("2d")
       var w = width, h = height, pad = 4
@@ -140,13 +157,16 @@ Item {
     Text {
       Layout.preferredWidth: Style.space(150)
       text: info.label
+      textFormat: Text.PlainText
       color: root.dim
       font.family: Style.font.family
       font.pixelSize: Style.font.body
+      elide: Text.ElideRight
     }
     Text {
       Layout.fillWidth: true
       text: info.value || "–"
+      textFormat: Text.PlainText
       color: root.fg
       font.family: Style.font.family
       font.pixelSize: Style.font.body
@@ -167,46 +187,64 @@ Item {
       Layout.fillWidth: true
       spacing: Style.space(8)
 
-      Repeater {
-        model: [
-          { id: "device", label: "Device" },
-          { id: "pen", label: "Pen" },
-          { id: "dial", label: "Dial" },
-          { id: "touch", label: "Touch" },
-          { id: "scratchpad", label: "Scratchpad" }
-        ]
-        delegate: Rectangle {
-          readonly property bool current: root.page === modelData.id
-          Layout.preferredWidth: Style.space(130)
-          Layout.preferredHeight: Style.space(38)
-          radius: Style.space(8)
-          color: current ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.24)
-            : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, pageArea.pressed ? 0.14 : 0.05)
-          border.width: current ? 2 : 1
-          border.color: current ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
-          Text {
-            anchors.centerIn: parent
-            text: modelData.label
-            color: root.fg
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            font.bold: parent.current
+      Flickable {
+        Layout.fillWidth: true
+        Layout.preferredHeight: Style.space(40)
+        contentWidth: pageTabsRow.implicitWidth
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        Row {
+          id: pageTabsRow
+          spacing: Style.space(8)
+
+          Repeater {
+            model: [
+              { id: "device", label: "Device" },
+              { id: "pen", label: "Pen" },
+              { id: "dial", label: "Dial" },
+              { id: "touch", label: "Touch" },
+              { id: "scratchpad", label: "Scratchpad" }
+            ]
+            delegate: Rectangle {
+              readonly property bool current: root.page === modelData.id
+              width: root.narrow ? Math.max(Style.space(96), pageTabLabel.implicitWidth + Style.space(24)) : Style.space(130)
+              height: Style.space(40)
+              radius: Style.space(8)
+              color: current ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.24)
+                : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, pageArea.pressed ? 0.14 : 0.05)
+              border.width: current ? 2 : 1
+              border.color: current ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
+              Text {
+                id: pageTabLabel
+                anchors.centerIn: parent
+                text: modelData.label
+                textFormat: Text.PlainText
+                color: root.fg
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: parent.current
+              }
+              MouseArea { id: pageArea; anchors.fill: parent; onClicked: root.setPage(modelData.id) }
+            }
           }
-          MouseArea { id: pageArea; anchors.fill: parent; onClicked: root.setPage(modelData.id) }
         }
       }
 
-      Item { Layout.fillWidth: true }
-
       Text {
-        text: root.svc ? Model.heroMeta(root.daemon.ready, root.svc.pen, root.svc.dial) : ""
+        visible: !root.narrow
+        text: root.svc && root.daemon ? Model.heroMeta(root.daemon.ready, root.svc.pen, root.svc.dial) : ""
+        textFormat: Text.PlainText
         color: root.dim
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
       }
       Text {
-        visible: !!(root.daemon && root.daemon.daemonVersion)
+        visible: !root.narrow && !!(root.daemon && root.daemon.daemonVersion)
         text: root.daemon ? "· surfaced " + root.daemon.daemonVersion : ""
+        textFormat: Text.PlainText
         color: root.dim
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -215,6 +253,7 @@ Item {
 
     // ------------------------------------------- daemon problem banner
     Rectangle {
+      id: problemBanner
       readonly property bool notConnected: !!(root.daemon && !root.daemon.connected)
       readonly property bool hookMissing: !!(root.daemon && root.daemon.ready && root.daemon.status && root.daemon.status.hook_installed === false)
       readonly property bool hasError: !!(root.daemon && (root.daemon.apiError !== "" || root.daemon.lastError !== "" || root.daemon.warnings.length > 0))
@@ -236,7 +275,7 @@ Item {
 
         RowLayout {
           Layout.fillWidth: true
-          visible: parent.parent.notConnected
+          visible: problemBanner.notConnected
           Message {
             text: root.svc ? Model.daemonProblem(root.svc.daemonInstalled) : ""
             color: root.urgent
@@ -263,7 +302,7 @@ Item {
         }
         RowLayout {
           Layout.fillWidth: true
-          visible: parent.parent.hookMissing
+          visible: problemBanner.hookMissing
           Message {
             text: "Hyprland does not load surface.lua yet, so the Pen and Touch settings have no effect."
             color: root.urgent
@@ -274,19 +313,21 @@ Item {
     }
 
     // ============================================================ PEN
-    RowLayout {
+    GridLayout {
       visible: root.page === "pen"
       Layout.fillWidth: true
       Layout.fillHeight: true
-      spacing: Style.space(14)
+      columns: root.narrow ? 1 : 2
+      columnSpacing: Style.space(14)
+      rowSpacing: Style.space(14)
 
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "SURFACE PEN"
+          title: root.svc ? String(root.svc.pen.name).toUpperCase() : "SURFACE PEN"
           trailing: root.svc ? Model.stateText(root.svc.pen) : ""
           Message {
-            text: "Pair the pen in the Bluetooth settings. To start pairing mode, hold the top button for 5 to 7 seconds."
+            text: "Pair the pen in the Bluetooth settings. To start pairing mode on a Surface Pen, hold the top button for 5 to 7 seconds."
           }
         }
 
@@ -314,8 +355,30 @@ Item {
                 text: root.configReady ? Model.buttonCommand(root.config, modelData.key) : ""
                 placeholder: "Command, for example: rnote"
                 onSubmitted: function(t) { root.svc.setButtonCommand(modelData.key, t) }
+                onFocusReleased: root.focusRestoreRequested()
               }
             }
+          }
+        }
+
+        // An older surfaced has no pen.side_button.
+        StudioCard {
+          id: sideButtonCard
+          readonly property bool supported: root.configReady && root.config.pen.side_button !== undefined
+          Layout.fillWidth: true
+          title: "SIDE BUTTON"
+          ChoiceChips {
+            Layout.fillWidth: true
+            label: "Press the side button while the pen hovers"
+            enabled: sideButtonCard.supported
+            options: [{ value: "right-click", label: "Right click" }, { value: "none", label: "Nothing" }]
+            value: sideButtonCard.supported ? String(root.config.pen.side_button) : "none"
+            onChosen: function(v) { root.svc.setPen("side_button", v) }
+          }
+          Message {
+            text: sideButtonCard.supported
+              ? "Right click works in every app. Apps that read pen buttons (GTK apps) can also get the pen's own button event."
+              : "Update surfaced to use the side button as a right click."
           }
         }
       }
@@ -379,11 +442,13 @@ Item {
     }
 
     // ============================================================ DIAL
-    RowLayout {
+    GridLayout {
       visible: root.page === "dial"
       Layout.fillWidth: true
       Layout.fillHeight: true
-      spacing: Style.space(14)
+      columns: root.narrow ? 1 : (root.compactDial ? 2 : 3)
+      columnSpacing: Style.space(14)
+      rowSpacing: Style.space(14)
 
       PageColumn {
         StudioCard {
@@ -435,6 +500,7 @@ Item {
                   spacing: Style.space(10)
                   Text {
                     text: modeTile.info.icon
+                    textFormat: Text.PlainText
                     color: modeTile.current ? Color.accent : root.fg
                     font.family: Style.font.family
                     font.pixelSize: Style.font.heading + 4
@@ -442,6 +508,7 @@ Item {
                   Text {
                     Layout.fillWidth: true
                     text: modeTile.info.label
+                    textFormat: Text.PlainText
                     color: root.fg
                     font.family: Style.font.family
                     font.pixelSize: Style.font.body
@@ -469,6 +536,7 @@ Item {
               Text {
                 Layout.preferredWidth: Style.space(26)
                 text: modelData.icon
+                textFormat: Text.PlainText
                 color: root.fg
                 font.family: Style.font.family
                 font.pixelSize: Style.font.heading
@@ -479,6 +547,7 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: modelData.label
+                  textFormat: Text.PlainText
                   color: root.fg
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
@@ -487,6 +556,7 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: modelData.hint
+                  textFormat: Text.PlainText
                   color: root.dim
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
@@ -595,6 +665,7 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: modelData.class
+                  textFormat: Text.PlainText
                   color: root.fg
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
@@ -630,6 +701,7 @@ Item {
               placeholder: "Window class, for example firefox"
               buttonText: "Add"
               onSubmitted: function(t) { root.svc.addAppRule(t) }
+              onFocusReleased: root.focusRestoreRequested()
             }
           }
         }
@@ -653,6 +725,7 @@ Item {
               text: root.dialReady ? String(root.config.dial.custom[modelData.key] || "") : ""
               placeholder: "for example: wtype -k Right"
               onSubmitted: function(t) { root.svc.setCustomCommand(modelData.key, t) }
+              onFocusReleased: root.focusRestoreRequested()
             }
           }
         }
@@ -660,11 +733,13 @@ Item {
     }
 
     // ============================================================ TOUCH
-    RowLayout {
+    GridLayout {
       visible: root.page === "touch"
       Layout.fillWidth: true
       Layout.fillHeight: true
-      spacing: Style.space(14)
+      columns: root.narrow ? 1 : 2
+      columnSpacing: Style.space(14)
+      rowSpacing: Style.space(14)
 
       PageColumn {
         StudioCard {
@@ -726,11 +801,13 @@ Item {
     }
 
     // ============================================================ DEVICE
-    RowLayout {
+    GridLayout {
       visible: root.page === "device"
       Layout.fillWidth: true
       Layout.fillHeight: true
-      spacing: Style.space(14)
+      columns: root.narrow ? 1 : 2
+      columnSpacing: Style.space(14)
+      rowSpacing: Style.space(14)
 
       PageColumn {
         StudioCard {
@@ -780,6 +857,7 @@ Item {
                   Text {
                     Layout.fillWidth: true
                     text: modelData.name
+                    textFormat: Text.PlainText
                     color: root.fg
                     font.family: Style.font.family
                     font.pixelSize: Style.font.body
@@ -787,7 +865,8 @@ Item {
                     elide: Text.ElideRight
                   }
                   Text {
-                    text: modelData.battery >= 0 ? modelData.battery + "%" : (modelData.connected ? "Connected" : "Not connected")
+                    text: Model.accessoryStatus(modelData)
+                    textFormat: Text.PlainText
                     color: accessory.low ? root.urgent : root.fg
                     font.family: Style.font.family
                     font.pixelSize: Style.font.body
@@ -810,8 +889,10 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: [modelData.model || "", modelData.source,
+                         modelData.battery < 0 && modelData.lastBattery >= 0 ? "Last " + modelData.lastBattery + "%" : "",
                          modelData.updated ? Model.updatedText(modelData.updated, root.svc.nowMs) : ""]
                         .filter(function(part) { return part !== "" }).join(" · ")
+                  textFormat: Text.PlainText
                   color: root.dim
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
@@ -876,12 +957,13 @@ Item {
         }
 
         StudioCard {
+          id: powerCard
           Layout.fillWidth: true
           title: "POWER MODE (TLP)"
           readonly property bool tlp: !!(root.svc && root.svc.deviceInfo && root.svc.deviceInfo.power && root.svc.deviceInfo.power.tlp)
           ChoiceChips {
             Layout.fillWidth: true
-            enabled: parent.parent.tlp && !root.svc.powerBusy
+            enabled: powerCard.tlp && !!(root.svc && !root.svc.powerBusy)
             options: Model.POWER_PROFILES
             value: root.svc ? root.svc.powerProfile : ""
             onChosen: function(v) { root.svc.setPowerProfile(v) }
@@ -892,9 +974,9 @@ Item {
             color: root.urgent
           }
           Message {
-            text: !parent.parent.tlp
+            text: !powerCard.tlp
               ? "TLP is not available, so the power mode cannot change here."
-              : (root.svc.powerBusy ? "Waiting for the password dialog…" : "Each change asks for your password. TLP keeps the mode until the power source changes.")
+              : (root.svc && root.svc.powerBusy ? "Waiting for the password dialog…" : "Each change asks for your password. TLP keeps the mode until the power source changes.")
           }
         }
 
@@ -907,6 +989,11 @@ Item {
             options: root.svc ? root.svc.refreshChoices : []
             value: root.svc ? root.svc.refreshValue : ""
             onChosen: function(v) { root.svc.setRefreshRate(v) }
+          }
+          Message {
+            visible: !!(root.svc && root.svc.displayError !== "")
+            text: root.svc ? root.svc.displayError : ""
+            color: root.urgent
           }
           Message {
             text: "60 Hz uses less battery. The change lasts until Hyprland reloads its config."
@@ -939,20 +1026,24 @@ Item {
     }
 
     // ======================================================= SCRATCHPAD
-    // The drawing pad, with the pressure and tilt curves on the left: draw,
-    // and the markers show the pen's values.
-    RowLayout {
+    // The drawing pad, with the pressure and tilt curves on the left (or on
+    // top in narrow/portrait layouts): draw, and the markers show the pen's values.
+    GridLayout {
       visible: root.page === "scratchpad"
       Layout.fillWidth: true
       Layout.fillHeight: true
-      spacing: Style.space(14)
+      columns: root.narrow ? 1 : 2
+      columnSpacing: Style.space(14)
+      rowSpacing: Style.space(14)
 
-      // A fixed width: with fillWidth, the layout gave the column 0 px,
-      // because the pad's wide toolbar asks for all the space.
+      // A fixed width in landscape: with fillWidth, the layout gave the column
+      // 0 px because the pad's wide toolbar asks for all the space.
       PageColumn {
-        Layout.fillWidth: false
-        Layout.preferredWidth: Style.space(420)
-        Layout.minimumWidth: Style.space(360)
+        Layout.fillWidth: root.narrow
+        Layout.fillHeight: !root.narrow
+        Layout.preferredWidth: root.narrow ? -1 : Style.space(420)
+        Layout.minimumWidth: root.narrow ? 0 : Style.space(360)
+        Layout.preferredHeight: root.narrow ? Style.space(340) : -1
 
         StudioCard {
           Layout.fillWidth: true
@@ -990,7 +1081,7 @@ Item {
           trailing: Math.round(testPad.tiltAngle) + "\u00b0 now"
           CurveGraph {
             tint: ThemeColors.cyan
-            // Up: the width with the lean, from 1x (bottom) to 4x (top).
+            // Up: the width with the lean, from 1x (bottom) to 6x (top).
             curve: function(x) {
               return (Model.tiltWidth(1, x * 90, root.svc ? root.svc.penTiltShade : 2,
                 root.svc ? root.svc.penTiltFullAngle : 70, root.svc ? root.svc.penTiltStartAngle : 40) - 1) / 5
@@ -1051,6 +1142,7 @@ Item {
                 id: resetText
                 anchors.centerIn: parent
                 text: "Reset"
+                textFormat: Text.PlainText
                 color: root.fg
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body

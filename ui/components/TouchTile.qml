@@ -1,4 +1,5 @@
 import QtQuick 6.11
+import QtQuick.Layouts
 import qs.Commons
 import "../theme"
 
@@ -34,21 +35,24 @@ Rectangle {
   border.color: Qt.rgba(roleColor.r, roleColor.g, roleColor.b, root.active ? 1.0 : 0.35)
 
   scale: touchArea.pressed ? 0.97 : 1.0
-  Behavior on scale { NumberAnimation { duration: 90 } }
+  Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
 
-  Column {
+  ColumnLayout {
     anchors.fill: parent
     anchors.margins: Style.space(10)
     spacing: Style.space(6)
 
-    Item {
-      width: parent.width
-      height: Style.space(20)
+    RowLayout {
+      Layout.fillWidth: true
+      Layout.preferredHeight: Style.space(20)
+      spacing: Style.space(6)
 
       Text {
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
         text: root.badge
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
         color: root.roleColor
         opacity: root.active ? 1.0 : 0.85
         font.family: Style.font.family
@@ -57,9 +61,12 @@ Rectangle {
       }
 
       Text {
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
+        visible: root.stateText !== ""
+        Layout.maximumWidth: parent.width * 0.55
+        horizontalAlignment: Text.AlignRight
         text: root.stateText
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
         color: root.active ? root.roleColor : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -67,11 +74,12 @@ Rectangle {
       }
     }
 
-    Item { width: 1; height: Math.max(2, parent.height - Style.space(44)) }
+    Item { Layout.fillHeight: true }
 
     Text {
-      width: parent.width
+      Layout.fillWidth: true
       text: root.label
+      textFormat: Text.PlainText
       color: Color.foreground
       font.family: Style.font.family
       font.pixelSize: Style.font.body

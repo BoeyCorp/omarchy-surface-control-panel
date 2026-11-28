@@ -16,16 +16,24 @@ Rectangle {
   property string activeTab: "home"
 
   signal closeAppRequested()
-  signal closeOverlayRequested()
   // The owner sets activeTab; this item only asks for a change.
   signal tabRequested(string tabId)
   // The deck editor changed the deck: the panel saves it.
   signal deckEdited(var deck)
 
+  function restoreFocus() {
+    root.forceActiveFocus()
+  }
+
   color: Color.background
   focus: true
 
   Keys.onPressed: function(event) {
+    if (eventDetailPopup.shown) {
+      if (event.key === Qt.Key_Escape) eventDetailPopup.close()
+      event.accepted = true
+      return
+    }
     if (event.key === Qt.Key_1 || event.text === "1") {
       root.tabRequested("home")
       event.accepted = true
@@ -36,6 +44,9 @@ Rectangle {
       root.tabRequested("deck")
       event.accepted = true
     } else if (event.key === Qt.Key_4 || event.text === "4") {
+      root.tabRequested("board")
+      event.accepted = true
+    } else if (event.key === Qt.Key_5 || event.text === "5") {
       root.tabRequested("studio")
       event.accepted = true
     } else if (event.key === Qt.Key_Escape) {
@@ -48,9 +59,24 @@ Rectangle {
   Component.onCompleted: root.forceActiveFocus()
   onVisibleChanged: if (visible) root.forceActiveFocus()
 
+  component LazyTab: Loader {
+    property string tabId: ""
+    property bool visited: root.activeTab === tabId
+    anchors.fill: parent
+    active: visited
+    visible: root.activeTab === tabId
+
+    Connections {
+      target: root
+      function onActiveTabChanged() {
+        if (root.activeTab === tabId) visited = true
+      }
+    }
+  }
+
   ColumnLayout {
     anchors.fill: parent
-    anchors.margins: Style.space(16)
+    anchors.margins: root.width < Style.space(900) ? Style.space(10) : Style.space(16)
     spacing: Style.space(12)
 
     HeaderBar {
@@ -59,49 +85,65 @@ Rectangle {
       surfaceService: root.surfaceService
       targetWorkspace: root.targetWorkspace
       onCloseAppRequested: root.closeAppRequested()
-      onCloseOverlayRequested: root.closeAppRequested()
     }
 
     Item {
       Layout.fillWidth: true
       Layout.fillHeight: true
 
-      BentoHomeView {
-        anchors.fill: parent
-        visible: root.activeTab === "home"
-        calendarService: root.calendarService
-        systemService: root.systemService
-        surfaceService: root.surfaceService
-        agentService: root.agentService
-        onRequestViewChange: function(viewId) { root.tabRequested(viewId) }
+      LazyTab {
+        tabId: "home"
+        sourceComponent: Component {
+          BentoHomeView {
+            calendarService: root.calendarService
+            systemService: root.systemService
+            surfaceService: root.surfaceService
+            agentService: root.agentService
+          }
+        }
       }
 
-      CalendarFullView {
-        anchors.fill: parent
-        visible: root.activeTab === "calendar"
-        calendarService: root.calendarService
+      LazyTab {
+        tabId: "calendar"
+        sourceComponent: Component {
+          CalendarFullView {
+            calendarService: root.calendarService
+          }
+        }
       }
 
-      MacroDeckView {
-        anchors.fill: parent
-        visible: root.activeTab === "deck"
-        deckData: root.deckData
-        systemService: root.systemService
-        calendarService: root.calendarService
-        agentService: root.agentService
-        onDeckEdited: function(deck) { root.deckEdited(deck) }
+      LazyTab {
+        tabId: "deck"
+        sourceComponent: Component {
+          MacroDeckView {
+            deckData: root.deckData
+            systemService: root.systemService
+            calendarService: root.calendarService
+            agentService: root.agentService
+            onDeckEdited: function(deck) { root.deckEdited(deck) }
+            onFocusRestoreRequested: root.restoreFocus()
+          }
+        }
       }
 
-      WhiteboardView {
-        anchors.fill: parent
-        visible: root.activeTab === "board"
-        surfaceService: root.surfaceService
+      LazyTab {
+        tabId: "board"
+        sourceComponent: Component {
+          WhiteboardView {
+            surfaceService: root.surfaceService
+            onFocusRestoreRequested: root.restoreFocus()
+          }
+        }
       }
 
-      SurfaceStudioView {
-        anchors.fill: parent
-        visible: root.activeTab === "studio"
-        surfaceService: root.surfaceService
+      LazyTab {
+        tabId: "studio"
+        sourceComponent: Component {
+          SurfaceStudioView {
+            surfaceService: root.surfaceService
+            onFocusRestoreRequested: root.restoreFocus()
+          }
+        }
       }
     }
 
@@ -116,8 +158,10 @@ Rectangle {
 
   // Full-window details popup for a tapped calendar event.
   EventDetailPopup {
+    id: eventDetailPopup
     anchors.fill: parent
     z: 100
     calendarService: root.calendarService
+    onClosed: root.restoreFocus()
   }
 }

@@ -10,7 +10,9 @@ RowLayout {
   property string text: ""
   property string placeholder: ""
   property string buttonText: "Save"
+  property int maximumLength: 512
   signal submitted(string text)
+  signal focusReleased()
 
   readonly property color fg: Color.foreground
   Layout.fillWidth: true
@@ -19,12 +21,14 @@ RowLayout {
   function submit() {
     root.submitted(input.text)
     input.focus = false
+    root.focusReleased()
   }
 
   Text {
     visible: root.label !== ""
     Layout.preferredWidth: Style.space(150)
     text: root.label
+    textFormat: Text.PlainText
     color: root.fg
     font.family: Style.font.family
     font.pixelSize: Style.font.body
@@ -33,7 +37,7 @@ RowLayout {
 
   Rectangle {
     Layout.fillWidth: true
-    Layout.preferredHeight: Style.space(34)
+    Layout.preferredHeight: Style.space(38)
     radius: Style.space(6)
     color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.06)
     border.width: 1
@@ -46,13 +50,19 @@ RowLayout {
       anchors.rightMargin: Style.space(10)
       verticalAlignment: TextInput.AlignVCenter
       clip: true
+      maximumLength: root.maximumLength
       text: root.text
       color: root.fg
       selectionColor: Color.accent
       font.family: Style.font.family
       font.pixelSize: Style.font.body
       onAccepted: root.submit()
-      Keys.onEscapePressed: { text = root.text; focus = false }
+      Keys.onEscapePressed: function(event) {
+        text = root.text
+        focus = false
+        root.focusReleased()
+        event.accepted = true
+      }
     }
 
     Text {
@@ -60,6 +70,7 @@ RowLayout {
       verticalAlignment: Text.AlignVCenter
       visible: input.text === "" && !input.activeFocus
       text: root.placeholder
+      textFormat: Text.PlainText
       color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
       font.family: Style.font.family
       font.pixelSize: Style.font.body
@@ -69,7 +80,7 @@ RowLayout {
 
   Rectangle {
     Layout.preferredWidth: saveText.implicitWidth + Style.space(20)
-    Layout.preferredHeight: Style.space(34)
+    Layout.preferredHeight: Style.space(38)
     radius: Style.space(6)
     color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, saveArea.pressed ? 0.4 : 0.2)
     border.width: 1
@@ -79,6 +90,7 @@ RowLayout {
       id: saveText
       anchors.centerIn: parent
       text: root.buttonText
+      textFormat: Text.PlainText
       color: Color.accent
       font.family: Style.font.family
       font.pixelSize: Style.font.caption

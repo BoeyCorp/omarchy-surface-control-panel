@@ -9,11 +9,15 @@ var DIAL_NAME = "Surface Dial"
 // "Surface Dial".
 var PEN_RE = /^surface (slim )?pen\b/i
 var DIAL_RE = /^surface dial\b/i
+// Third-party pens for the Surface (Microsoft Pen Protocol): the tip draws
+// through the touchscreen as the Surface Pen does, and the top button
+// connects over Bluetooth with names such as "Pen for Surface".
+var COMPATIBLE_PEN_RE = /^(?=.*\b(stylus|pen)\b)(?=.*\bsurface\b)/i
 
 // "pen", "dial", or "" for a Bluetooth device name.
 function accessoryKind(name) {
   var text = String(name || "")
-  if (PEN_RE.test(text)) return "pen"
+  if (PEN_RE.test(text) || COMPATIBLE_PEN_RE.test(text)) return "pen"
   if (DIAL_RE.test(text)) return "dial"
   return ""
 }
@@ -77,26 +81,26 @@ function monitorOptions(monitors, current, emptyLabel) {
 // objects or Quickshell BluetoothDevice objects.
 function accessoryState(kind, inputDevices, btDevices) {
   var name = kind === "dial" ? DIAL_NAME : PEN_NAME
-  var awake = false
-  var inputs = inputDevices || []
-  for (var i = 0; i < inputs.length; i++)
-    if (inputs[i] && inputs[i].kind === kind) awake = true
+  // An accessory's input device stays after its Bluetooth link sleeps, so
+  // surfaced's input devices do not show if it is awake: an accessory is
+  // awake while BlueZ has it connected. `inputDevices` is not used.
 
+  // With more than one paired pen, the connected one wins; else the first.
   var bt = null
   var list = btDevices || []
   for (var j = 0; j < list.length; j++) {
     var d = list[j]
-    if (d && accessoryKind(d.name) === kind && (d.paired || d.bonded)) {
-      bt = d
-      break
-    }
+    if (!d || accessoryKind(d.name) !== kind || !(d.paired || d.bonded)) continue
+    if (d.connected) { bt = d; break }
+    if (!bt) bt = d
   }
-  var battery = bt && bt.batteryAvailable ? Math.round(Number(bt.battery) * 100) : -1
+  var level = bt && bt.connected && bt.batteryAvailable ? Math.round(Number(bt.battery) * 100) : -1
+  var battery = level > 0 ? level : -1
   return {
     kind: kind,
     name: bt && bt.name ? String(bt.name) : name,
     paired: bt !== null,
-    awake: awake || !!(bt && bt.connected),
+    awake: !!(bt && bt.connected),
     battery: battery
   }
 }
@@ -300,15 +304,18 @@ function appModeText(dial) {
 
 var TOUCH_HELPER = "/usr/lib/omarchy-surface/surface-iptsd-helper"
 
-// The pkexec command that applies `settings` with one key flipped. The
-// arguments match helper_args in surface-core/src/touch.rs.
-function touchCommand(settings, key) {
+// The pkexec command that applies `settings` with one key flipped (or set to
+// `value` when provided). The arguments match helper_args in
+// surface-core/src/touch.rs. Returns null if `settings` or `key` is invalid.
+function touchCommand(settings, key, value) {
+  if (!settings || typeof settings !== "object") return null
+  if (key !== "touchscreen" && key !== "disable_on_palm" && key !== "disable_on_stylus") return null
   var next = {
     touchscreen: settings.touchscreen !== false,
     disable_on_palm: settings.disable_on_palm === true,
     disable_on_stylus: settings.disable_on_stylus === true
   }
-  next[key] = !next[key]
+  next[key] = value === undefined ? !next[key] : Boolean(value)
   function on(b) { return b ? "on" : "off" }
   return ["pkexec", TOUCH_HELPER, "set",
     "--touchscreen", on(next.touchscreen),
@@ -367,6 +374,7 @@ function visibleArc(cx, cy, r, w, h, m) {
       runStart = -1
     }
   }
+  if (best.length < 0) return { start: -90, length: 0 }
   return best
 }
 
@@ -408,7 +416,8 @@ function menuLayout(pointer, ringSize, screenWidth, screenHeight, margin, count,
     cy = py + dy * moved / distance
     visible = visibleArc(cx, cy, r, screenWidth, screenHeight, m)
   }
-  if (visible.length >= 360) return { cx: cx, cy: cy, arc: false, start: -90, step: 360 / n, facing: -90 }
+  if (visible.length >= 360 || visible.length <= 0)
+    return { cx: cx, cy: cy, arc: false, start: -90, step: 360 / n, facing: -90 }
 
   var step = n > 1 ? Math.min(ARC_STEP, visible.length / (n - 1)) : 0
   var start = visible.start + (visible.length - (n - 1) * step) / 2
@@ -476,8 +485,8 @@ function presetCommand(value) {
 // not the laptop battery or the charger, plus paired BlueZ devices that
 // report a battery. A BlueZ device with the same name as a UPower device is
 // shown once. `seen` maps a key to the time (ms) its level last changed.
-// `awake` maps a name prefix to true when surfaced sees the accessory as an
-// input device (the Pen and the Dial can be awake while BlueZ is idle).
+// Accessories use the BlueZ state only: their input devices stay after the
+// Bluetooth link sleeps. `awake` is not used.
 // UPower device types 1 (line power) and 2 (laptop battery) are skipped.
 // The drawing (ui/components/AccessoryArt.qml) and the model label for an
 // accessory. The Bluetooth product ID decides when it is known (BlueZ
@@ -490,6 +499,7 @@ var ACCESSORY_NAMES = [
   { match: /slim pen 2/i, art: "slim-pen-2", model: "" },
   { match: /slim pen/i, art: "slim-pen", model: "" },
   { match: /surface pen/i, art: "pen", model: "" },
+  { match: COMPATIBLE_PEN_RE, art: "pen", model: "Third-party pen" },
   { match: /dial/i, art: "dial", model: "" },
   { match: /mouse/i, art: "mouse", model: "" },
   { match: /headphones?/i, art: "headphones", model: "" },
@@ -526,7 +536,7 @@ function isSurfaceAccessory(name, ids) {
   if (ids && ids.vendor && ids.product
       && ACCESSORY_IDS[String(ids.vendor).toUpperCase() + ":" + String(ids.product).toUpperCase()])
     return true
-  return /^surface\b/i.test(String(name || ""))
+  return /^surface\b/i.test(String(name || "")) || COMPATIBLE_PEN_RE.test(String(name || ""))
 }
 
 // Bluetooth addresses that have no product IDs in `ids` and no try in `tried`.
@@ -543,6 +553,12 @@ function accessoryAddressesToQuery(btDevices, ids, tried) {
   return out
 }
 
+function _seenBattery(seen, name) {
+  if (!seen) return -1
+  var raw = seen["battery:" + String(name || "").toLowerCase()]
+  return (typeof raw === "number" && isFinite(raw) && raw >= 0) ? raw : -1
+}
+
 function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
   var out = []
   var names = {}
@@ -557,7 +573,8 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     var upArt = accessoryArt(name, null)
     out.push({ key: key, name: name, source: "UPower", connected: true, address: "",
                art: upArt.art, model: upArt.model,
-               battery: Math.round(Number(d.percentage || 0) * 100), updated: (seen && seen[key]) || 0 })
+               battery: Math.round(Number(d.percentage || 0) * 100), updated: (seen && seen[key]) || 0,
+               lastBattery: _seenBattery(seen, name) })
   }
   var bt = btDevices || []
   for (var j = 0; j < bt.length; j++) {
@@ -569,19 +586,27 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     if (!isSurfaceAccessory(btName, btIds)) continue
     var btKey = "bt:" + String(b.address || btName)
     var level = b.batteryAvailable ? Math.round(Number(b.battery) * 100) : -1
-    // `awake`: {pen: bool, dial: bool} from the surfaced input devices.
-    var btKind = accessoryKind(btName)
-    var isAwake = !!(btKind && awake && awake[btKind])
     var btArt = accessoryArt(btName, btIds)
-    out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected || isAwake,
+    // A pen's Bluetooth link (top button, battery) sleeps when idle; the
+    // `seen` map keeps the last level, by name.
+    out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected,
                address: String(b.address || ""), art: btArt.art, model: btArt.model,
-               battery: b.connected && level > 0 ? level : -1, updated: (seen && seen[btKey]) || 0 })
+               battery: b.connected && level > 0 ? level : -1, updated: (seen && seen[btKey]) || 0,
+               lastBattery: _seenBattery(seen, btName) })
   }
   out.sort(function(a, c) {
     if (a.connected !== c.connected) return a.connected ? -1 : 1
     return a.name.localeCompare(c.name)
   })
   return out
+}
+
+// The state on the right of an accessory row: the battery level, else
+// "Connected" or "Asleep" (paired, the Bluetooth link is off; a press of a
+// button wakes it).
+function accessoryStatus(item) {
+  if (item.battery >= 0) return item.battery + "%"
+  return item.connected ? "Connected" : "Asleep"
 }
 
 // "Updated 2 min ago" for an accessory, from the time of the last change.
@@ -594,15 +619,27 @@ function updatedText(updatedMs, nowMs) {
   return "Updated " + hours + " h ago"
 }
 
+// Strip ASCII control characters and escape markup metacharacters for safe
+// passing to external notification or tooltip sinks.
+function sanitizeText(text) {
+  return String(text === undefined || text === null ? "" : text)
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+}
+
 // Pen pressure curve for the scratchpad. `pressure` is 0..1, `firmness`
 // is 0.5 (soft: light pressure draws thick) .. 2.0 (firm). The width stays
 // between `minRatio` (default 10%) and 100% of `baseWidth`.
 function pressureWidth(baseWidth, pressure, firmness, minRatio) {
-  var p = Math.max(0, Math.min(1, Number(pressure)))
+  var rawP = (pressure === undefined || pressure === null || pressure === "") ? NaN : Number(pressure)
+  var p = isFinite(rawP) ? Math.max(0, Math.min(1, rawP)) : 0.5
   var k = Math.max(0.25, Math.min(4, Number(firmness) || 1))
-  var lo = minRatio === undefined ? 0.1 : Math.max(0.02, Math.min(1, Number(minRatio) || 0.1))
+  var rawLo = (minRatio === undefined || minRatio === null || minRatio === "") ? NaN : Number(minRatio)
+  var lo = isFinite(rawLo) ? Math.max(0.02, Math.min(1, rawLo)) : 0.1
   var curved = Math.pow(p, k)
-  return Number(baseWidth) * (lo + (1 - lo) * curved)
+  return (Number(baseWidth) || 0) * (lo + (1 - lo) * curved)
 }
 
 // How far the pen leans from upright, in degrees (0 = upright), from the

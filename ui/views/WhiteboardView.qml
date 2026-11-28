@@ -7,14 +7,18 @@ import "../components"
 import "../../model/TodoModel.js" as TodoModel
 import "../../model/BoardModel.js" as Board
 
-// The Whiteboard tab: a to-do list on the left and whiteboards on the right,
-// with a tab for each board at the bottom. All stay after a restart, in
-// ~/.config/omarchy/surface-panel: todo.json, and whiteboards/ (index.json,
-// the list of boards, and one <board id>.json for each board).
+// The Whiteboard tab: a to-do list on the left (or top when narrow) and
+// whiteboards on the right (or bottom), with a tab for each board at the
+// bottom. All stay after a restart, in ~/.config/omarchy/surface-panel:
+// todo.json, and whiteboards/ (index.json, the list of boards, and one
+// <board id>.json for each board).
 Item {
   id: root
 
   property var surfaceService: null
+  signal focusRestoreRequested()
+
+  readonly property bool narrow: root.width < Style.space(1100)
   readonly property string configDir: Quickshell.env("HOME") + "/.config/omarchy/surface-panel"
   readonly property color fg: Color.foreground
 
@@ -31,18 +35,19 @@ Item {
   }
 
   function showBoard(id) {
-    if (id === root.activeBoard) return
+    if (!root.boardIndex || id === root.activeBoard) return
     root.pendingBoard = id
     if (!canvas.flush()) root.applyBoard()
   }
 
   function applyBoard() {
-    if (root.pendingBoard === "") return
+    if (!root.boardIndex || root.pendingBoard === "") return
     root.setIndex(Board.selectBoard(root.boardIndex, root.pendingBoard))
     root.pendingBoard = ""
   }
 
   function newBoard() {
+    if (!root.boardIndex) return
     var next = Board.addBoard(root.boardIndex)
     if (next.active === root.activeBoard) return  // the list is full
     var id = next.active
@@ -51,13 +56,16 @@ Item {
   }
 
   function deleteBoard(id) {
+    if (!root.boardIndex || !Array.isArray(root.boardIndex.boards)) return
     if (root.boardIndex.boards.length <= 1) {
       // The last board stays: clear it (Undo brings it back).
       canvas.clearBoard()
       return
     }
-    Quickshell.execDetached(["rm", "-f", root.boardDir + "/" + id + ".json"])
+    // Drop any pending debounced write BEFORE deleting the file so the
+    // deleted board cannot be resurrected on disk.
     if (id === root.activeBoard) canvas.dropPending()
+    Quickshell.execDetached(["rm", "-f", root.boardDir + "/" + id + ".json"])
     root.setIndex(Board.removeBoard(root.boardIndex, id))
   }
 
@@ -71,9 +79,19 @@ Item {
       try { data = JSON.parse(text()) } catch (e) {}
       if (!root.boardIndex) root.boardIndex = Board.normalizeIndex(data)
     }
-    // No list yet: the first start. The drawing of the first whiteboard
-    // (whiteboard.json) becomes Board 1.
-    onLoadFailed: if (!root.boardIndex) firstStart.running = true
+    // Only run first-start migration when index.json is actually missing;
+    // do not overwrite existing data on transient/permission I/O errors.
+    onLoadFailed: function(error) {
+      if (root.boardIndex) return
+      if (error === FileViewError.FileNotFound) {
+        firstStart.running = true
+      } else {
+        console.warn("WhiteboardView: failed to load index.json:", error)
+      }
+    }
+    onSaveFailed: function(error) {
+      console.warn("WhiteboardView: failed to save index.json:", error)
+    }
   }
 
   Process {
@@ -85,9 +103,12 @@ Item {
   }
 
   property var tasks: []
+  property bool todoLoaded: false
+  property bool todoDirty: false
   readonly property var shownTasks: TodoModel.sorted(root.tasks)
 
   function setTasks(list) {
+    root.todoDirty = true
     root.tasks = list
     todoFile.setText(JSON.stringify({ version: 1, tasks: list }, null, 2) + "\n")
   }
@@ -105,21 +126,37 @@ Item {
     printErrors: false
     atomicWrites: true
     onLoaded: {
+      // Do not clobber edits made before the initial file load completes.
+      if (root.todoLoaded || root.todoDirty) return
+      root.todoLoaded = true
       var data = null
       try { data = JSON.parse(text()) } catch (e) {}
       root.tasks = TodoModel.normalize(data)
     }
+    onLoadFailed: function(error) {
+      root.todoLoaded = true
+      if (error !== FileViewError.FileNotFound) {
+        console.warn("WhiteboardView: failed to load todo.json:", error)
+      }
+    }
+    onSaveFailed: function(error) {
+      console.warn("WhiteboardView: failed to save todo.json:", error)
+    }
   }
 
-  RowLayout {
+  GridLayout {
     anchors.fill: parent
-    spacing: Style.space(14)
+    columns: root.narrow ? 1 : 2
+    columnSpacing: Style.space(14)
+    rowSpacing: Style.space(14)
 
     // ------------------------------------------------------------ to-do
     StudioCard {
-      Layout.preferredWidth: Style.space(400)
-      Layout.minimumWidth: Style.space(340)
-      Layout.fillHeight: true
+      Layout.fillWidth: root.narrow
+      Layout.preferredWidth: root.narrow ? -1 : Style.space(400)
+      Layout.minimumWidth: root.narrow ? 0 : Style.space(340)
+      Layout.fillHeight: !root.narrow
+      Layout.preferredHeight: root.narrow ? Style.space(260) : -1
       title: "TO-DO"
       fillBody: true
       trailing: TodoModel.summary(root.tasks)
@@ -149,14 +186,24 @@ Item {
             selectionColor: Color.accent
             font.family: Style.font.family
             font.pixelSize: Style.font.body
-            onAccepted: root.addTask()
-            Keys.onEscapePressed: { text = ""; focus = false }
+            onAccepted: {
+              root.addTask()
+              taskInput.focus = false
+              root.focusRestoreRequested()
+            }
+            Keys.onEscapePressed: function(event) {
+              text = ""
+              focus = false
+              root.focusRestoreRequested()
+              event.accepted = true
+            }
           }
           Text {
             anchors.fill: taskInput
             verticalAlignment: Text.AlignVCenter
             visible: taskInput.text === "" && !taskInput.activeFocus
             text: "Add a task…"
+            textFormat: Text.PlainText
             color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
             font.family: Style.font.family
             font.pixelSize: Style.font.body
@@ -181,12 +228,21 @@ Item {
             id: addText
             anchors.centerIn: parent
             text: "Add"
+            textFormat: Text.PlainText
             color: Color.accent
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             font.bold: true
           }
-          MouseArea { id: addArea; anchors.fill: parent; onClicked: root.addTask() }
+          MouseArea {
+            id: addArea
+            anchors.fill: parent
+            onClicked: {
+              root.addTask()
+              taskInput.focus = false
+              root.focusRestoreRequested()
+            }
+          }
         }
       }
 
@@ -195,7 +251,7 @@ Item {
         id: taskList
         Layout.fillWidth: true
         Layout.fillHeight: true
-        Layout.minimumHeight: Style.space(200)
+        Layout.minimumHeight: root.narrow ? Style.space(120) : Style.space(200)
         clip: true
         spacing: Style.space(6)
         boundsBehavior: Flickable.StopAtBounds
@@ -204,7 +260,6 @@ Item {
         delegate: Rectangle {
           id: row
           required property var modelData
-          property bool armed: false
           width: taskList.width
           height: Math.max(Style.space(48), taskText.implicitHeight + Style.space(20))
           radius: Style.space(8)
@@ -234,7 +289,9 @@ Item {
                   anchors.centerIn: parent
                   visible: row.modelData.done
                   text: "✓"
+                  textFormat: Text.PlainText
                   color: Color.background
+                  font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   font.bold: true
                 }
@@ -258,32 +315,22 @@ Item {
             }
 
             // Delete in two taps, as on the calendar cards.
-            Rectangle {
-              Layout.preferredWidth: row.armed ? delText.implicitWidth + Style.space(18) : Style.space(36)
+            ConfirmActionButton {
+              Layout.preferredWidth: implicitWidth
               Layout.preferredHeight: Style.space(36)
-              radius: Style.space(6)
-              color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, delArea.pressed ? 0.35 : (row.armed ? 0.25 : 0.08))
-              border.width: 1
-              border.color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, row.armed ? 0.9 : 0.3)
-              Text {
-                id: delText
-                anchors.centerIn: parent
-                text: row.armed ? "Delete?" : "✕"
-                color: Color.urgent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-              MouseArea {
-                id: delArea
-                anchors.fill: parent
-                anchors.margins: -Style.space(4)
-                onClicked: {
-                  if (row.armed) root.setTasks(TodoModel.removeTask(root.tasks, row.modelData.id))
-                  else { row.armed = true; delDisarm.restart() }
-                }
-              }
-              Timer { id: delDisarm; interval: 3000; onTriggered: row.armed = false }
+              idleText: "✕"
+              armedText: "Delete?"
+              idleTint: Color.urgent
+              armedTint: Color.urgent
+              minIdleWidth: Style.space(36)
+              minArmedWidth: Style.space(64)
+              horizontalPadding: Style.space(18)
+              hitMargin: Style.space(4)
+              idleFillAlpha: 0.08
+              armedFillAlpha: 0.25
+              idleBorderAlpha: 0.3
+              armedBorderAlpha: 0.9
+              onConfirmed: root.setTasks(TodoModel.removeTask(root.tasks, row.modelData.id))
             }
           }
         }
@@ -292,6 +339,7 @@ Item {
           anchors.centerIn: parent
           visible: root.tasks.length === 0
           text: "No tasks yet.\nType one above and tap Add."
+          textFormat: Text.PlainText
           horizontalAlignment: Text.AlignHCenter
           color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
           font.family: Style.font.family
@@ -299,25 +347,24 @@ Item {
         }
       }
 
-      Rectangle {
+      ConfirmActionButton {
         visible: root.tasks.some(function(t) { return t.done })
         Layout.alignment: Qt.AlignRight
-        Layout.preferredWidth: clearText.implicitWidth + Style.space(28)
+        Layout.preferredWidth: implicitWidth
         Layout.preferredHeight: Style.space(40)
         radius: Style.space(8)
-        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, clearArea.pressed ? 0.16 : 0.06)
-        border.width: 1
-        border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.2)
-        Text {
-          id: clearText
-          anchors.centerIn: parent
-          text: "Clear done"
-          color: root.fg
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          font.bold: true
-        }
-        MouseArea { id: clearArea; anchors.fill: parent; onClicked: root.setTasks(TodoModel.clearDone(root.tasks)) }
+        idleText: "Clear done"
+        armedText: "Clear done?"
+        idleTint: root.fg
+        armedTint: Color.urgent
+        idleFillAlpha: 0.06
+        armedFillAlpha: 0.24
+        idleBorderAlpha: 0.2
+        armedBorderAlpha: 0.9
+        horizontalPadding: Style.space(28)
+        idleFontSize: Style.font.body
+        armedFontSize: Style.font.body
+        onConfirmed: root.setTasks(TodoModel.clearDone(root.tasks))
       }
     }
 
@@ -326,6 +373,7 @@ Item {
       id: canvas
       Layout.fillWidth: true
       Layout.fillHeight: true
+      Layout.minimumHeight: root.narrow ? Style.space(360) : 0
       svc: root.surfaceService
       storePath: root.activeBoard !== "" ? root.boardDir + "/" + root.activeBoard + ".json" : ""
       onFlushed: root.applyBoard()
@@ -360,9 +408,9 @@ Item {
               topRightRadius: 0
               bottomLeftRadius: Style.space(10)
               bottomRightRadius: Style.space(10)
-              color: current ? sheet : Qt.darker(sheet, tabArea.pressed ? 1.1 : 1.35)
+              color: current ? sheet : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, tabArea.pressed ? 0.14 : 0.06)
               border.width: 1
-              border.color: current ? canvas.paperBorder : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.1)
+              border.color: current ? canvas.paperBorder : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14)
 
               // The join: hides the tab's top border and the board's edge.
               Rectangle {
@@ -391,7 +439,7 @@ Item {
                 anchors.verticalCenterOffset: boardTab.current ? -Style.space(2) : 0
                 text: modelData.name
                 textFormat: Text.PlainText
-                color: boardTab.current ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6)
+                color: boardTab.current ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.65)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
                 font.bold: boardTab.current
@@ -422,12 +470,13 @@ Item {
             topRightRadius: 0
             bottomLeftRadius: Style.space(10)
             bottomRightRadius: Style.space(10)
-            color: Qt.darker(Color.background, plusArea.pressed ? 1.1 : 1.35)
+            color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, plusArea.pressed ? 0.14 : 0.06)
             border.width: 1
-            border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.1)
+            border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14)
             Text {
               anchors.centerIn: parent
               text: "+"
+              textFormat: Text.PlainText
               color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.75)
               font.family: Style.font.family
               font.pixelSize: Style.font.title
@@ -444,27 +493,54 @@ Item {
   Rectangle {
     id: boardSheet
     property var board: null
-    property bool armed: false
+    readonly property bool shown: board !== null
     anchors.fill: parent
-    visible: board !== null
+    visible: shown || sheetFade.running
+    opacity: shown ? 1 : 0
     color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.72)
-    focus: visible
-    Keys.onEscapePressed: boardSheet.close()
+    focus: shown
+
+    Behavior on opacity {
+      NumberAnimation {
+        id: sheetFade
+        duration: Style.duration(boardSheet.shown ? 160 : 120)
+        easing.type: Easing.OutCubic
+      }
+    }
+
+    Keys.onPressed: function(event) {
+      if (!boardSheet.shown) return
+      if (event.key === Qt.Key_Escape) boardSheet.close()
+      // Trap all shortcut keys (including 1-5) while the modal is open.
+      event.accepted = true
+    }
 
     function open(b) {
+      if (!b) return
       board = b
       nameInput.text = b.name
-      armed = false
+      boardDeleteBtn.reset()
       nameInput.forceActiveFocus()
       nameInput.selectAll()
     }
-    function close() { board = null }
+    function close() {
+      if (!board) return
+      board = null
+      boardDeleteBtn.reset()
+      root.focusRestoreRequested()
+    }
     function rename() {
-      if (board && nameInput.text.trim() !== "") root.setIndex(Board.renameBoard(root.boardIndex, board.id, nameInput.text))
+      if (board && root.boardIndex && nameInput.text.trim() !== "") {
+        root.setIndex(Board.renameBoard(root.boardIndex, board.id, nameInput.text))
+      }
       close()
     }
 
     MouseArea { anchors.fill: parent; onClicked: boardSheet.close() }
+    WheelHandler {
+      acceptedDevices: PointerDevice.AllDevices
+      onWheel: function(event) { event.accepted = true }
+    }
 
     Rectangle {
       anchors.centerIn: parent
@@ -484,6 +560,7 @@ Item {
 
         Text {
           text: "Board"
+          textFormat: Text.PlainText
           color: root.fg
           font.family: Style.font.family
           font.pixelSize: Style.font.title
@@ -509,6 +586,10 @@ Item {
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             onAccepted: boardSheet.rename()
+            Keys.onEscapePressed: function(event) {
+              boardSheet.close()
+              event.accepted = true
+            }
           }
         }
         Text {
@@ -516,6 +597,7 @@ Item {
           text: root.boardIndex && root.boardIndex.boards.length <= 1
             ? "This is the only board: Delete clears it."
             : "Delete removes the board and its drawing."
+          textFormat: Text.PlainText
           wrapMode: Text.WordWrap
           color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6)
           font.family: Style.font.family
@@ -524,50 +606,69 @@ Item {
         RowLayout {
           Layout.fillWidth: true
           spacing: Style.space(8)
-          Repeater {
-            model: ["delete", "spacer", "cancel", "save"]
-            delegate: Item {
-              Layout.fillWidth: modelData === "spacer"
-              Layout.preferredWidth: modelData === "spacer" ? -1 : sheetBtnText.implicitWidth + Style.space(32)
-              Layout.preferredHeight: Style.space(44)
-              Rectangle {
-                visible: modelData !== "spacer"
-                anchors.fill: parent
-                radius: Style.space(8)
-                readonly property color tint: modelData === "delete" ? Color.urgent : modelData === "save" ? Color.accent : root.fg
-                color: Qt.rgba(tint.r, tint.g, tint.b, sheetArea.pressed ? 0.35 : (modelData === "save" || (modelData === "delete" && boardSheet.armed) ? 0.24 : 0.08))
-                border.width: 1
-                border.color: Qt.rgba(tint.r, tint.g, tint.b, modelData === "save" ? 1 : 0.35)
-                Text {
-                  id: sheetBtnText
-                  anchors.centerIn: parent
-                  text: modelData === "delete" ? (boardSheet.armed ? "Delete?" : "Delete")
-                    : modelData === "save" ? "Save" : "Cancel"
-                  color: parent.tint
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-                MouseArea {
-                  id: sheetArea
-                  anchors.fill: parent
-                  onClicked: {
-                    if (modelData === "save") boardSheet.rename()
-                    else if (modelData === "cancel") boardSheet.close()
-                    else if (boardSheet.armed) {
-                      root.deleteBoard(boardSheet.board.id)
-                      boardSheet.close()
-                    } else {
-                      boardSheet.armed = true
-                      sheetDisarm.restart()
-                    }
-                  }
-                }
-              }
+
+          ConfirmActionButton {
+            id: boardDeleteBtn
+            Layout.preferredWidth: implicitWidth
+            Layout.preferredHeight: Style.space(44)
+            radius: Style.space(8)
+            idleText: "Delete"
+            armedText: "Delete?"
+            idleTint: Color.urgent
+            armedTint: Color.urgent
+            horizontalPadding: Style.space(32)
+            minIdleWidth: Style.space(76)
+            minArmedWidth: Style.space(88)
+            idleFontSize: Style.font.body
+            armedFontSize: Style.font.body
+            onConfirmed: {
+              if (boardSheet.board) root.deleteBoard(boardSheet.board.id)
+              boardSheet.close()
             }
           }
+
+          Item { Layout.fillWidth: true }
+
+          Rectangle {
+            Layout.preferredWidth: cancelBtnText.implicitWidth + Style.space(32)
+            Layout.preferredHeight: Style.space(44)
+            radius: Style.space(8)
+            color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, cancelBtnArea.pressed ? 0.35 : 0.08)
+            border.width: 1
+            border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.35)
+            Text {
+              id: cancelBtnText
+              anchors.centerIn: parent
+              text: "Cancel"
+              textFormat: Text.PlainText
+              color: root.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+            MouseArea { id: cancelBtnArea; anchors.fill: parent; onClicked: boardSheet.close() }
+          }
+
+          Rectangle {
+            Layout.preferredWidth: saveBtnText.implicitWidth + Style.space(32)
+            Layout.preferredHeight: Style.space(44)
+            radius: Style.space(8)
+            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, saveBtnArea.pressed ? 0.35 : 0.24)
+            border.width: 1
+            border.color: Color.accent
+            Text {
+              id: saveBtnText
+              anchors.centerIn: parent
+              text: "Save"
+              textFormat: Text.PlainText
+              color: Color.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+            MouseArea { id: saveBtnArea; anchors.fill: parent; onClicked: boardSheet.rename() }
+          }
         }
-        Timer { id: sheetDisarm; interval: 3000; onTriggered: boardSheet.armed = false }
       }
     }
   }

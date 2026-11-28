@@ -9,7 +9,8 @@ Item {
   id: root
 
   readonly property int apiVersion: 1
-  property string socketPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000") + "/omarchy-surface.sock"
+  readonly property string _runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || ""
+  property string socketPath: _runtimeDir ? (_runtimeDir + "/omarchy-surface.sock") : ""
   property bool active: true
   // Tell surfaced that this client shows the Dial mode menu.
   property bool overlay: false
@@ -52,11 +53,21 @@ Item {
 
   property int _nextId: 1
   property var _pending: ({})
+  readonly property var _backoffSchedule: [2000, 4000, 8000, 16000, 30000]
+  property int _backoffIndex: 0
 
   // callback(result, error): error is "" on success.
   function call(method, params, callback) {
+    if (root.socketPath === "") {
+      if (callback) callback(null, root.lastError || "XDG_RUNTIME_DIR is not set")
+      return
+    }
     if (!socket.connected) {
       if (callback) callback(null, "surfaced is not running")
+      return
+    }
+    if (method !== "hello" && (!root.ready || root.apiError !== "")) {
+      if (callback) callback(null, root.apiError || "surfaced is not ready")
       return
     }
     var id = _nextId++
@@ -96,8 +107,15 @@ Item {
   }
 
   function refresh() {
+    root._backoffIndex = 0
     if (!root.ready) {
+      if (root.socketPath === "") {
+        root.lastError = "XDG_RUNTIME_DIR is not set"
+        return
+      }
+      reconnectTimer.stop()
       socket.connected = true
+      if (!socket.connected && root.active) reconnectTimer.restart()
       return
     }
     refreshStatus()
@@ -136,6 +154,8 @@ Item {
   }
 
   function _onConnected() {
+    root._backoffIndex = 0
+    reconnectTimer.stop()
     _pending = ({})
     ready = false
     apiError = ""
@@ -144,7 +164,7 @@ Item {
         root.apiError = error
         return
       }
-      root.daemonVersion = result.version || ""
+      root.daemonVersion = (result && result.version) ? String(result.version) : ""
       root.ready = true
       root.lastError = ""
       root.call("subscribe", { overlay: root.overlay }, null)
@@ -162,12 +182,37 @@ Item {
     _pending = ({})
     ready = false
     dialMenu = null
-    // surfaced is gone: its device and Dial state is no longer true.
+    // surfaced is gone: its device, Dial, and tilt state is no longer true.
     status = null
     devices = []
     dial = null
+    tilt = null
+    tiltWatchError = ""
     for (var id in waiting)
       if (waiting[id]) waiting[id](null, "surfaced closed the connection")
+    if (root.active && root.socketPath !== "") reconnectTimer.restart()
+  }
+
+  onActiveChanged: {
+    if (active) {
+      root._backoffIndex = 0
+      if (!socket.connected && root.socketPath !== "") {
+        reconnectTimer.stop()
+        socket.connected = true
+        if (!socket.connected) reconnectTimer.restart()
+      }
+    } else {
+      reconnectTimer.stop()
+    }
+  }
+
+  Component.onCompleted: {
+    if (root.socketPath === "") {
+      root.lastError = "XDG_RUNTIME_DIR is not set"
+    } else if (root.active) {
+      socket.connected = true
+      if (!socket.connected) reconnectTimer.restart()
+    }
   }
 
   Socket {
@@ -177,13 +222,20 @@ Item {
       onRead: function(data) { root._handle(data) }
     }
     onConnectionStateChanged: connected ? root._onConnected() : root._onDisconnected()
+    onError: {
+      if (root.active && !socket.connected && root.socketPath !== "") reconnectTimer.restart()
+    }
   }
 
   Timer {
-    interval: 2000
-    repeat: true
-    triggeredOnStart: true
-    running: root.active && !socket.connected
-    onTriggered: socket.connected = true
+    id: reconnectTimer
+    interval: root._backoffSchedule[Math.min(root._backoffIndex, root._backoffSchedule.length - 1)]
+    repeat: false
+    onTriggered: {
+      if (!root.active || socket.connected || root.socketPath === "") return
+      if (root._backoffIndex < root._backoffSchedule.length - 1) root._backoffIndex++
+      socket.connected = true
+      if (!socket.connected) reconnectTimer.restart()
+    }
   }
 }

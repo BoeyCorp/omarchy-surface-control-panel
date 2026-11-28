@@ -35,7 +35,7 @@ const CONFIGURE_SLOW_DELAY: Duration = Duration::from_secs(30);
 /// The shortest time between two tries when a turn starts the try early.
 const CONFIGURE_TURN_GAP: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DialStatus {
     /// surfaced has the Dial open and grabbed.
     pub connected: bool,
@@ -184,6 +184,9 @@ struct OpenDial {
     path: String,
     events: EventNode,
     haptics: Option<Haptics>,
+    hidraw_path: Option<String>,
+    /// True after the HID resolution/haptics feature report succeeded.
+    haptics_configured: bool,
     /// Raw `REL_DIAL` units per detent: 1 after surfaced set the resolution,
     /// or more if it could not.
     units_per_detent: i32,
@@ -234,7 +237,7 @@ impl DialThread {
             let timeout = deadline.map_or(-1, |deadline| {
                 let left = deadline.saturating_duration_since(Instant::now());
                 // Round up, so the tick does not run 1 ms early and loop.
-                left.as_millis().min(i32::MAX as u128) as i32 + 1
+                left.as_millis().min((i32::MAX - 1) as u128) as i32 + 1
             });
             // SAFETY: `fds` is a valid array of pollfd for the whole call.
             let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
@@ -252,8 +255,13 @@ impl DialThread {
                     self.command(command);
                 }
             }
-            if fds.get(1).is_some_and(|fd| fd.revents != 0) {
-                self.read_events();
+            if let Some(fd) = fds.get(1) {
+                if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    self.disconnect(None);
+                    self.publish();
+                } else if fd.revents & libc::POLLIN != 0 {
+                    self.read_events();
+                }
             }
             if self
                 .device
@@ -285,7 +293,8 @@ impl DialThread {
                 let outputs = self.engine.configure(&config);
                 self.outputs(outputs);
                 // A mode change from a rule gives no buzz: the hand is not on the Dial.
-                let _ = self.engine.set_app(config.app_mode(&self.window_class));
+                let app_outputs = self.engine.set_app(config.app_mode(&self.window_class));
+                self.close_menu_outputs(app_outputs);
                 let _ = self.actions.send(actions::Job::Config(config.clone()));
                 if !config.enabled {
                     self.disconnect(None);
@@ -297,18 +306,20 @@ impl DialThread {
                 self.publish();
             }
             Command::Devices => {
-                let current = devices::dial_nodes().map(|nodes| nodes.event);
+                let current = devices::dial_nodes();
+                let current_event = current.as_ref().map(|nodes| nodes.event.as_str());
                 if self
                     .device
                     .as_ref()
-                    .is_some_and(|d| Some(&d.path) != current.as_ref())
+                    .is_some_and(|d| Some(d.path.as_str()) != current_event)
                 {
                     self.disconnect(None);
                 }
                 if self.device.is_none() {
                     self.connect();
                 } else {
-                    self.open_late_haptics();
+                    let current_hidraw = current.and_then(|nodes| nodes.hidraw);
+                    self.sync_haptics(current_hidraw.as_deref());
                 }
                 self.publish();
             }
@@ -320,19 +331,14 @@ impl DialThread {
                 let _ = reply.send(result);
             }
             Command::TestHaptic(reply) => {
-                let result = match self.device.as_mut() {
-                    Some(OpenDial {
-                        haptics: Some(haptics),
-                        ..
-                    }) => haptics.buzz(2).map_err(|e| format!("haptic report: {e}")),
-                    Some(_) => Err("cannot open the Dial hidraw node".into()),
-                    None => Err("the Dial is not connected".into()),
-                };
+                let result = self.test_haptic();
+                self.publish();
                 let _ = reply.send(result);
             }
             Command::Focus(class) => {
-                let _ = self.engine.set_app(self.config.app_mode(&class));
+                let outputs = self.engine.set_app(self.config.app_mode(&class));
                 self.window_class = class;
+                self.close_menu_outputs(outputs);
                 self.publish();
             }
             Command::Simulate(input) => {
@@ -344,6 +350,34 @@ impl DialThread {
                 self.outputs(outputs);
             }
         }
+    }
+
+    fn close_menu_outputs(&mut self, outputs: Vec<Output>) {
+        for out in outputs {
+            if matches!(out, Output::MenuClosed) {
+                self.output(out);
+            }
+        }
+    }
+
+    fn test_haptic(&mut self) -> Result<(), String> {
+        let Some(device) = self.device.as_mut() else {
+            return Err("the Dial is not connected".into());
+        };
+        let err = match device.haptics.as_mut() {
+            Some(haptics) => match haptics.buzz(2) {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            },
+            None => return Err("cannot open the Dial hidraw node".into()),
+        };
+        if is_enodev(&err) && self.drop_and_reopen_haptics() {
+            self.configure_device();
+            if let Some(haptics) = self.device.as_mut().and_then(|d| d.haptics.as_mut()) {
+                return haptics.buzz(2).map_err(|e| format!("haptic report: {e}"));
+            }
+        }
+        Err(format!("haptic report: {err}"))
     }
 
     fn connect(&mut self) {
@@ -365,16 +399,15 @@ impl DialThread {
                 return;
             }
         };
-        let haptics = match nodes.hidraw.as_deref().map(Haptics::open) {
-            Some(Ok(haptics)) => Some(haptics),
-            Some(Err(e)) => {
-                eprintln!(
-                    "surfaced: dial: {}",
-                    access_error(nodes.hidraw.as_deref().unwrap_or_default(), &e)
-                );
-                None
-            }
-            None => None,
+        let (haptics, hidraw_path) = match nodes.hidraw.as_deref() {
+            Some(path) => match Haptics::open(path) {
+                Ok(haptics) => (Some(haptics), Some(path.to_string())),
+                Err(e) => {
+                    eprintln!("surfaced: dial: {}", access_error(path, &e));
+                    (None, None)
+                }
+            },
+            None => (None, None),
         };
         let opened_at = Instant::now();
         self.error = None;
@@ -382,6 +415,8 @@ impl DialThread {
             path: nodes.event.clone(),
             events,
             haptics,
+            hidraw_path,
+            haptics_configured: false,
             units_per_detent: 1,
             remainder: 0,
             configure_retry: None,
@@ -395,48 +430,108 @@ impl DialThread {
         );
     }
 
-    /// The hidraw node can appear just after the event node. If the Dial was
-    /// opened without it, open it now.
-    fn open_late_haptics(&mut self) {
-        if self.device.as_ref().is_none_or(|d| d.haptics.is_some()) {
+    /// Reconcile the open hidraw node with what sysfs currently exposes:
+    /// open a late-appearing node, or drop and reopen if the hidraw path changed.
+    fn sync_haptics(&mut self, current_hidraw: Option<&str>) {
+        let Some(device) = self.device.as_mut() else {
+            return;
+        };
+        let path_changed = device.hidraw_path.as_deref() != current_hidraw;
+        if !path_changed && device.haptics.is_some() {
             return;
         }
+        if path_changed {
+            device.haptics = None;
+            device.hidraw_path = None;
+            device.haptics_configured = false;
+            device.configure_retry = None;
+        }
+        match current_hidraw {
+            Some(hidraw) => match Haptics::open(hidraw) {
+                Ok(haptics) => {
+                    device.haptics = Some(haptics);
+                    device.hidraw_path = Some(hidraw.to_string());
+                    self.configure_device();
+                }
+                Err(e) => {
+                    eprintln!("surfaced: dial: {}", access_error(hidraw, &e));
+                    device.units_per_detent =
+                        (DEFAULT_RESOLUTION / i32::from(self.config.detents)).max(1);
+                }
+            },
+            None => {
+                device.units_per_detent =
+                    (DEFAULT_RESOLUTION / i32::from(self.config.detents)).max(1);
+            }
+        }
+    }
+
+    /// Drop a dead hidraw handle (e.g. after ENODEV) and try reopening the
+    /// current hidraw node from sysfs. Returns true if a new handle was opened.
+    fn drop_and_reopen_haptics(&mut self) -> bool {
+        let Some(device) = self.device.as_mut() else {
+            return false;
+        };
+        device.haptics = None;
+        device.hidraw_path = None;
+        device.haptics_configured = false;
+        device.configure_retry = None;
         let Some(hidraw) = devices::dial_nodes().and_then(|n| n.hidraw) else {
-            return;
+            return false;
         };
         match Haptics::open(&hidraw) {
             Ok(haptics) => {
-                if let Some(device) = self.device.as_mut() {
-                    device.haptics = Some(haptics);
-                }
-                self.configure_device();
+                device.haptics = Some(haptics);
+                device.hidraw_path = Some(hidraw);
+                true
             }
-            Err(e) => eprintln!("surfaced: dial: {}", access_error(&hidraw, &e)),
+            Err(e) => {
+                eprintln!("surfaced: dial: {}", access_error(&hidraw, &e));
+                false
+            }
         }
     }
 
     /// Set detents per turn and the detent click. If the report fails, divide
     /// the raw units in software, and the Dial gives no detent clicks.
     fn configure_device(&mut self) {
+        let detents = self.config.detents;
+        let haptics_on = self.config.haptics;
+        let mut result = {
+            let Some(device) = self.device.as_mut() else {
+                return;
+            };
+            match device.haptics.as_mut() {
+                Some(haptics) => haptics.configure(detents, haptics_on),
+                None => Err(std::io::ErrorKind::NotFound.into()),
+            }
+        };
+        if let Err(ref e) = result
+            && is_enodev(e)
+        {
+            eprintln!("surfaced: dial: hidraw disconnected ({e}); reopening");
+            if self.drop_and_reopen_haptics()
+                && let Some(haptics) = self.device.as_mut().and_then(|d| d.haptics.as_mut())
+            {
+                result = haptics.configure(detents, haptics_on);
+            }
+        }
         let Some(device) = self.device.as_mut() else {
             return;
-        };
-        let detents = self.config.detents;
-        let result = match device.haptics.as_mut() {
-            Some(haptics) => haptics.configure(detents, self.config.haptics),
-            None => Err(std::io::ErrorKind::NotFound.into()),
         };
         device.remainder = 0;
         let tries = device.configure_retry.map_or(0, |r| r.tries);
         device.configure_retry = None;
-        device.units_per_detent = match result {
+        match result {
             Ok(()) => {
                 if tries > 0 {
                     eprintln!("surfaced: dial: resolution report sent (try {})", tries + 1);
                 }
-                1
+                device.haptics_configured = true;
+                device.units_per_detent = 1;
             }
             Err(e) => {
+                device.haptics_configured = false;
                 if device.haptics.is_some() {
                     let now = Instant::now();
                     let delay = if tries < CONFIGURE_RETRIES {
@@ -457,9 +552,9 @@ impl DialThread {
                         tries: tries + 1,
                     });
                 }
-                (DEFAULT_RESOLUTION / i32::from(detents)).max(1)
+                device.units_per_detent = (DEFAULT_RESOLUTION / i32::from(detents)).max(1);
             }
-        };
+        }
     }
 
     fn disconnect(&mut self, error: Option<String>) {
@@ -499,7 +594,7 @@ impl DialThread {
             match (event.kind, event.code) {
                 (hw::EV_REL, hw::REL_DIAL) => {
                     turned = true;
-                    device.remainder += event.value;
+                    device.remainder = device.remainder.saturating_add(event.value);
                     let steps = device.remainder / device.units_per_detent;
                     device.remainder %= device.units_per_detent;
                     outputs.extend(self.engine.rotate(steps, now));
@@ -565,10 +660,21 @@ impl DialThread {
     }
 
     fn buzz(&mut self) {
-        if self.config.haptics
-            && let Some(haptics) = self.device.as_mut().and_then(|d| d.haptics.as_mut())
-        {
-            let _ = haptics.buzz(1);
+        if !self.config.haptics {
+            return;
+        }
+        let err = match self.device.as_mut().and_then(|d| d.haptics.as_mut()) {
+            Some(haptics) => match haptics.buzz(1) {
+                Ok(()) => return,
+                Err(e) => e,
+            },
+            None => return,
+        };
+        if is_enodev(&err) {
+            if self.drop_and_reopen_haptics() {
+                self.configure_device();
+            }
+            self.publish();
         }
     }
 
@@ -597,10 +703,7 @@ impl DialThread {
     fn publish(&self) {
         let status = DialStatus {
             connected: self.device.is_some(),
-            haptics_available: self
-                .device
-                .as_ref()
-                .is_some_and(|d| d.units_per_detent == 1),
+            haptics_available: self.device.as_ref().is_some_and(|d| d.haptics_configured),
             mode: self.engine.mode(),
             modes: self.engine.modes().to_vec(),
             app_mode: self.engine.app_mode(),
@@ -608,7 +711,7 @@ impl DialThread {
             error: self.error.clone(),
         };
         let mut current = self.status.lock().expect("dial status lock");
-        let changed = json!(*current) != json!(status);
+        let changed = *current != status;
         *current = status.clone();
         drop(current);
         if changed {
@@ -618,6 +721,10 @@ impl DialThread {
             });
         }
     }
+}
+
+fn is_enodev(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ENODEV)
 }
 
 fn pollfd(fd: RawFd) -> libc::pollfd {

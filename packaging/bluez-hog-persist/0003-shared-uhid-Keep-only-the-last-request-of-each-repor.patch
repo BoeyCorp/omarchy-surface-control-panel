@@ -18,14 +18,14 @@ times too large.
 Only the last request for each report is necessary to restore the
 state, so drop the earlier requests for the same report.
 ---
- src/shared/uhid.c | 28 ++++++++++++++++++++++++----
- 1 file changed, 24 insertions(+), 4 deletions(-)
+ src/shared/uhid.c | 31 +++++++++++++++++++++++++++----
+ 1 file changed, 27 insertions(+), 4 deletions(-)
 
 diff --git a/src/shared/uhid.c b/src/shared/uhid.c
 index 444b91638..83ff285a2 100644
 --- a/src/shared/uhid.c
 +++ b/src/shared/uhid.c
-@@ -106,6 +106,19 @@ static struct uhid_replay *uhid_replay_new(void)
+@@ -106,6 +106,22 @@ static struct uhid_replay *uhid_replay_new(void)
  	return replay;
  }
  
@@ -33,6 +33,9 @@ index 444b91638..83ff285a2 100644
 +{
 +	const struct uhid_event *recorded = a;
 +	const struct uhid_event *ev = b;
++
++	if (ev->type != UHID_GET_REPORT && ev->type != UHID_SET_REPORT)
++		return false;
 +
 +	if (recorded->type != ev->type)
 +		return false;
@@ -45,7 +48,7 @@ index 444b91638..83ff285a2 100644
  static int bt_uhid_record(struct bt_uhid *uhid, bool input,
  					struct uhid_event *ev)
  {
-@@ -122,12 +135,19 @@ static int bt_uhid_record(struct bt_uhid *uhid, bool input,
+@@ -122,12 +138,19 @@ static int bt_uhid_record(struct bt_uhid *uhid, bool input,
  	if (!uhid->replay)
  		uhid->replay = uhid_replay_new();
  

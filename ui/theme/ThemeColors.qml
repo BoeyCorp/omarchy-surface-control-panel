@@ -10,7 +10,7 @@ import qs.Commons
 // muted. Colours come from theme/colors.toml ("green = ..."), else from the
 // terminal palette (color2, color3, color5, color6), else from the fixed
 // fallbacks below. A theme switch changes Color.accent or Color.background;
-// then this file reads colors.toml again.
+// a short debounce timer coalesces those property signals into one reload.
 Singleton {
   id: root
 
@@ -22,9 +22,18 @@ Singleton {
 
   function load(raw) {
     var found = {}
+    var inSection = false
     var lines = String(raw || "").split("\n")
     for (var i = 0; i < lines.length; i++) {
-      var m = lines[i].match(/^\s*(\w+)\s*=\s*\W?(#[0-9a-fA-F]{6,8})/)
+      var line = lines[i].replace(/^\s+|\s+$/g, "")
+      if (!line || line.charAt(0) === "#") continue
+      if (line.charAt(0) === "[") {
+        // Ignore keys inside non-root TOML sections.
+        inSection = true
+        continue
+      }
+      if (inSection) continue
+      var m = line.match(/^([A-Za-z0-9_-]+)\s*=\s*["']?(#[0-9a-fA-F]{6,8})["']?\s*(?:#.*)?$/)
       if (m) found[m[1]] = m[2]
     }
     function pick(names, fallback) {
@@ -46,9 +55,18 @@ Singleton {
     onLoaded: root.load(text())
   }
 
+  Timer {
+    id: reloadTimer
+    interval: 50
+    repeat: false
+    onTriggered: colorsFile.reload()
+  }
+
   Connections {
     target: Color
-    function onAccentChanged() { colorsFile.reload() }
-    function onBackgroundChanged() { colorsFile.reload() }
+    function onCurrentThemePathChanged() { reloadTimer.restart() }
+    function onAccentChanged() { reloadTimer.restart() }
+    function onBackgroundChanged() { reloadTimer.restart() }
+    function onForegroundChanged() { reloadTimer.restart() }
   }
 }

@@ -23,14 +23,6 @@ Item {
   readonly property string defaultDeckPath: decodeURIComponent(String(Qt.resolvedUrl("../config/default-deck.json")).replace(/^file:\/\//, ""))
   readonly property string userDeckPath: Quickshell.env("HOME") + "/.config/omarchy/surface-panel/deck.json"
 
-  readonly property var surfaceScreen: {
-    var screens = Quickshell.screens
-    for (var i = 0; i < screens.length; i++) {
-      if (screens[i] && screens[i].name === root.surfaceOutput) return screens[i]
-    }
-    return screens.length > 0 ? screens[screens.length - 1] : null
-  }
-
   readonly property alias calendarService: calService
   readonly property alias systemService: sysService
   readonly property alias surfaceService: surfService
@@ -38,7 +30,11 @@ Item {
 
   function applySettings(settings) {
     if (!settings) return
+    var prevWs = root.targetWorkspace
     if (settings.targetWorkspace) root.targetWorkspace = Number(settings.targetWorkspace) || 10
+    if (root.targetWorkspace !== prevWs && root.appWindowOpen) {
+      launchFocusTimer.restart()
+    }
     if (settings.m365IcsUrl !== undefined) {
       calService.icsUrl = String(settings.m365IcsUrl || "")
     }
@@ -95,10 +91,10 @@ Item {
     root.launch()
   }
 
-  // Polls in the services run only while the window is open.
+  // Polls in the services run only while the window is open and visible on an
+  // active workspace. The window stays open on its workspace, so `visible`
+  // alone is nearly always true.
   readonly property bool panelVisible: appWindow.visible
-  // The window is open and its workspace shows on a monitor. The window
-  // stays open on its workspace, so `visible` alone is nearly always true.
   readonly property bool panelShown: {
     if (!appWindow.visible) return false
     var list = Hyprland.workspaces.values
@@ -118,7 +114,7 @@ Item {
 
   SystemActionService {
     id: sysService
-    active: root.panelVisible
+    active: root.panelShown
     surfaceMonitor: root.surfaceOutput
   }
 
@@ -139,13 +135,16 @@ Item {
 
   AgentHubBridge {
     id: agentBridge
-    active: root.panelVisible
+    active: root.panelShown
   }
 
   // Load Macro Deck JSON
   Process {
     id: deckLoader
     property string buf: ""
+    // True after a bad deck.json: load the default deck instead.
+    property bool fallback: false
+    property bool pendingReload: false
     command: [
       "sh",
       "-c",
@@ -159,8 +158,6 @@ Item {
       onRead: function(chunk) { deckLoader.buf += chunk }
     }
     onStarted: deckLoader.buf = ""
-    // True after a bad deck.json: load the default deck instead.
-    property bool fallback: false
     onExited: function(code) {
       var raw = deckLoader.buf.trim()
       deckLoader.buf = ""
@@ -174,16 +171,32 @@ Item {
         console.warn("SurfaceControlPanel: " + root.userDeckPath + " is not valid JSON; using the default deck")
         deckLoader.fallback = true
         deckLoader.command = ["cat", root.defaultDeckPath]
-        Qt.callLater(function() { deckLoader.running = true })
+        Qt.callLater(function() { if (!deckLoader.running) deckLoader.running = true })
+        return
+      }
+      if (deckLoader.pendingReload) {
+        deckLoader.pendingReload = false
+        Qt.callLater(root.reloadDeck)
       }
     }
   }
 
+  // Suppress redundant file-watcher self-reloads right after saveDeck().
+  Timer {
+    id: deckSaveCooldown
+    interval: 1500
+    repeat: false
+  }
+
   function reloadDeck() {
+    if (deckLoader.running) {
+      deckLoader.pendingReload = true
+      return
+    }
     deckLoader.fallback = false
     deckLoader.command = ["sh", "-c", "if [ -f \"$1\" ]; then cat \"$1\"; else cat \"$2\"; fi",
       "deck-load", root.userDeckPath, root.defaultDeckPath]
-    if (!deckLoader.running) deckLoader.running = true
+    deckLoader.running = true
   }
 
   // The deck editor's result: show it now, and write deck.json (the first
@@ -191,6 +204,7 @@ Item {
   function saveDeck(deck) {
     if (!deck || !Array.isArray(deck.tiles)) return
     root.deckData = deck
+    deckSaveCooldown.restart()
     userDeckFile.setText(JSON.stringify(deck, null, 2) + "\n")
   }
 
@@ -202,10 +216,10 @@ Item {
     watchChanges: true
     atomicWrites: true
     printErrors: false
-    onFileChanged: root.reloadDeck()
+    onFileChanged: if (!deckSaveCooldown.running) root.reloadDeck()
     onSaveFailed: function(error) {
-      Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "Deck not saved",
-        "Could not write " + root.userDeckPath])
+      Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
+        "Deck not saved", "Could not write " + root.userDeckPath])
     }
   }
 
@@ -251,7 +265,7 @@ Item {
     visible: root.appWindowOpen
     implicitWidth: 1280
     implicitHeight: 820
-    minimumSize: Qt.size(900, 600)
+    minimumSize: Qt.size(720, 540)
     color: Color.background
 
     onVisibleChanged: {
@@ -278,7 +292,8 @@ Item {
   }
 
   Component.onCompleted: {
-    Quickshell.execDetached(["mkdir", "-p", Quickshell.env("HOME") + "/.config/omarchy/surface-panel"])
+    Quickshell.execDetached(["mkdir", "-p", "-m", "700", Quickshell.env("HOME") + "/.config/omarchy/surface-panel"])
     deckLoader.running = true
+    if (root.targetWorkspace !== 10) launchFocusTimer.restart()
   }
 }

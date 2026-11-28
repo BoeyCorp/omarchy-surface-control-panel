@@ -44,12 +44,14 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: Python tests
         run: python3 -m unittest discover -s tests -p "test_*.py"
-      - name: Manifest versions match the daemon
+      - name: Manifest versions match the daemon and PKGBUILD
         run: |
           plugin=$(node -p 'require("./manifest.json").version')
           daemon=$(sed -n 's/^version = "\(.*\)"/\1/p' daemon/Cargo.toml | head -n1)
-          echo "plugin $plugin, daemon $daemon"
+          pkgver=$(sed -n 's/^pkgver=//p' packaging/PKGBUILD | head -n1)
+          echo "plugin $plugin, daemon $daemon, pkgbuild $pkgver"
           test "$plugin" = "$daemon"
+          test "$plugin" = "$pkgver"
 
   package:
     name: Package (makepkg, namcap)
@@ -71,5 +73,9 @@ jobs:
           chown -R builder "$build"
           cd "$build"
           su builder -c "makepkg --nodeps --noconfirm"
-          namcap PKGBUILD
-          namcap ./*.pkg.tar.zst
+          namcap_out=$(namcap PKGBUILD ./*.pkg.tar.zst)
+          printf '%s\n' "$namcap_out"
+          if printf '%s\n' "$namcap_out" | grep -Eq '(^| )E: '; then
+            echo "namcap reported errors"
+            exit 1
+          fi

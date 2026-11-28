@@ -13,6 +13,13 @@ BarWidget {
     ? bar.shell.serviceFor("boeycorp.surface-panel") : null
   readonly property color foreground: bar ? bar.barForeground : Color.foreground
 
+  function escapeTooltipText(value) {
+    return String(value || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+  }
+
   function pushSettings() {
     if (panelService && typeof panelService.applySettings === "function") {
       panelService.applySettings(settings)
@@ -43,7 +50,8 @@ BarWidget {
       }
       // The Surface accessory status, as the old boeycorp.surface icon showed.
       tooltipText: "Launch Surface Control Panel"
-        + (root.panelService && root.panelService.surfaceService ? "\n" + root.panelService.surfaceService.statusText : "")
+        + (root.panelService && root.panelService.surfaceService
+           ? "\n" + root.escapeTooltipText(root.panelService.surfaceService.statusText) : "")
 
       onPressed: function(buttonCode) {
         if (buttonCode === Qt.LeftButton && root.panelService && typeof root.panelService.launch === "function") {

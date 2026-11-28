@@ -2,7 +2,7 @@
 //! connected Surface accessories.
 
 use std::os::fd::AsRawFd;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use surface_core::devices::{self, InputDevice};
 use tokio::sync::watch;
 
@@ -11,6 +11,8 @@ use tokio::sync::watch;
 /// the nodes and their permissions are ready. Keep it short: a sleeping Dial
 /// wakes on the first turn, and the scan delays its first action.
 const SETTLE: Duration = Duration::from_millis(30);
+/// Bound the settle wait so a continuous stream of udev events cannot starve scans.
+const MAX_SETTLE: Duration = Duration::from_millis(300);
 
 pub fn spawn() -> watch::Receiver<Vec<InputDevice>> {
     let (tx, rx) = watch::channel(devices::scan());
@@ -37,6 +39,7 @@ fn run(tx: &watch::Sender<Vec<InputDevice>>) -> std::io::Result<()> {
         revents: 0,
     };
     loop {
+        fds.revents = 0;
         // SAFETY: one valid pollfd, and the socket lives for the whole loop.
         let ready = unsafe { libc::poll(&mut fds, 1, -1) };
         if ready < 0 {
@@ -45,6 +48,11 @@ fn run(tx: &watch::Sender<Vec<InputDevice>>) -> std::io::Result<()> {
                 continue;
             }
             return Err(err);
+        }
+        if fds.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(std::io::Error::other(
+                "udev monitor socket closed or errored",
+            ));
         }
         // Collect a burst of events (one device makes several) into one scan.
         // A hidraw event does not change the input device list, but the Dial
@@ -58,8 +66,9 @@ fn run(tx: &watch::Sender<Vec<InputDevice>>) -> std::io::Result<()> {
             }
             any
         };
+        let settle_start = Instant::now();
         let mut changed = drain(&mut hidraw);
-        while changed {
+        while changed && settle_start.elapsed() < MAX_SETTLE {
             std::thread::sleep(SETTLE);
             changed = drain(&mut hidraw);
         }

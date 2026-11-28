@@ -81,10 +81,27 @@ Item {
     : fallbackMicMuted
   property string audioSinkLabel: (root.audioSink && root.audioSink.description) ? String(root.audioSink.description) : "PipeWire"
 
-  onDefaultSinkChanged: resolvePhysicalSink()
+  property bool resolveSinkQueued: false
+
+  onDefaultSinkChanged: {
+    root.resolvedSinkName = ""
+    root.resolvePhysicalSink()
+  }
 
   function resolvePhysicalSink() {
-    if (!resolveSinkProc.running) resolveSinkProc.running = true
+    if (resolveSinkProc.running) {
+      root.resolveSinkQueued = true
+      return
+    }
+    root.resolveSinkQueued = false
+    resolveSinkProc.running = true
+  }
+
+  Timer {
+    id: resolveSinkDelay
+    interval: 150
+    repeat: false
+    onTriggered: root.resolvePhysicalSink()
   }
 
   Process {
@@ -101,7 +118,10 @@ Item {
       resolveSinkProc.outBuf = ""
       if (code === 0 && name.length > 0) {
         root.resolvedSinkName = name
+      } else {
+        root.resolvedSinkName = ""
       }
+      if (root.resolveSinkQueued) root.resolvePhysicalSink()
     }
   }
 
@@ -137,7 +157,12 @@ Item {
   readonly property var batteryDevice: UPower.displayDevice
   readonly property bool hasBattery: !!(batteryDevice && batteryDevice.isPresent)
   readonly property int batteryPercent: hasBattery ? Math.round(Number(batteryDevice.percentage || 0) * 100) : -1
-  readonly property bool batteryCharging: hasBattery && !UPower.onBattery
+  readonly property bool batteryCharging: {
+    if (!hasBattery) return false
+    if (typeof UPowerDeviceState !== "undefined" && batteryDevice.state !== undefined)
+      return batteryDevice.state === UPowerDeviceState.Charging
+    return !UPower.onBattery
+  }
 
   readonly property var btAdapter: Bluetooth.defaultAdapter
   readonly property bool bluetoothPowered: !!(btAdapter && btAdapter.enabled)
@@ -178,6 +203,9 @@ Item {
     onTriggered: root.refreshTelemetry()
   }
 
+  property int pendingVolumePercent: 65
+  property bool volumeSetQueued: false
+
   function setVolume(pct) {
     var clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)))
     root.fallbackVolumePercent = clamped
@@ -187,7 +215,30 @@ Item {
       }
       root.audioSink.audio.volume = clamped / 100.0
     } else {
-      Quickshell.execDetached(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", (clamped / 100.0).toFixed(2)])
+      if (clamped > 0) root.fallbackAudioMuted = false
+      root.pendingVolumePercent = clamped
+      if (setVolumeProc.running) {
+        root.volumeSetQueued = true
+        return
+      }
+      root.volumeSetQueued = false
+      if (clamped > 0) {
+        setVolumeProc.command = ["sh", "-c", "wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 && wpctl set-volume @DEFAULT_AUDIO_SINK@ \"$1\"", "set-volume", (clamped / 100.0).toFixed(2)]
+      } else {
+        setVolumeProc.command = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", (clamped / 100.0).toFixed(2)]
+      }
+      setVolumeProc.running = true
+    }
+  }
+
+  Process {
+    id: setVolumeProc
+    onExited: {
+      if (root.volumeSetQueued) {
+        root.setVolume(root.pendingVolumePercent)
+      } else {
+        telemetrySoon.restart()
+      }
     }
   }
 
@@ -213,7 +264,7 @@ Item {
 
   function switchAudioOutput() {
     Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-audio-output-switch"])
-    Qt.callLater(resolvePhysicalSink)
+    resolveSinkDelay.restart()
   }
 
   function setBrightness(pct) {
@@ -259,6 +310,8 @@ Item {
 
   // Omarchy's idle service treats the stay-awake indicator file as the source of truth,
   // so read it back instead of trusting a local flip.
+  property bool caffeineProbeQueued: false
+
   function toggleCaffeine() {
     if (caffeineToggleProc.running) return
     root.caffeineActive = !root.caffeineActive
@@ -266,7 +319,12 @@ Item {
   }
 
   function refreshCaffeine() {
-    if (!caffeineProbe.running) caffeineProbe.running = true
+    if (caffeineProbe.running) {
+      root.caffeineProbeQueued = true
+      return
+    }
+    root.caffeineProbeQueued = false
+    caffeineProbe.running = true
   }
 
   Process {
@@ -281,7 +339,10 @@ Item {
     stdout: SplitParser {
       onRead: function(line) { root.caffeineActive = String(line).trim() === "yes" }
     }
-    onExited: caffeineStateDirWatcher.reload()
+    onExited: {
+      caffeineStateDirWatcher.reload()
+      if (root.caffeineProbeQueued) root.refreshCaffeine()
+    }
   }
 
   // Watch the directory: FileView cannot observe a file that does not exist yet.
@@ -309,6 +370,7 @@ Item {
   function toggleScreenRecording() {
     root.screenRecording = !root.screenRecording
     Quickshell.execDetached(["/usr/share/omarchy/bin/omarchy-capture-screenrecording"])
+    telemetrySoon.restart()
   }
 
   function openThemePicker() {
@@ -334,6 +396,8 @@ Item {
 
   function runCommand(cmdArray) {
     if (!Array.isArray(cmdArray) || cmdArray.length === 0) return
+    if (typeof cmdArray[0] !== "string" || cmdArray[0].length === 0) return
+    if (!cmdArray.every(function(a) { return typeof a === "string" })) return
     Quickshell.execDetached(cmdArray)
   }
 
@@ -363,10 +427,11 @@ Item {
   }
 
   function mediaCommand(cliampArg, mprisAction) {
-    var player = findActiveMprisPlayer()
-    if (root.cliampActive || !player) {
+    if (root.cliampActive) {
       Quickshell.execDetached(["cliamp", cliampArg])
     } else {
+      var player = findActiveMprisPlayer()
+      if (!player) return
       mprisAction(player)
     }
     mediaQuickRefresh.restart()
@@ -414,36 +479,32 @@ Item {
     var rawTitle = String(tr.title || ltr.title || "")
     var rawArtist = String(tr.artist || ltr.artist || "")
     var title = rawTitle
-    var artist = rawArtist || "cliamp"
-    var dash = rawTitle.indexOf(" - ")
-    if (dash > 0) {
-      artist = rawTitle.slice(0, dash).trim()
-      title = rawTitle.slice(dash + 3).trim()
+    var artist = rawArtist
+    if (!rawArtist) {
+      var dash = rawTitle.indexOf(" - ")
+      if (dash > 0) {
+        artist = rawTitle.slice(0, dash).trim()
+        title = rawTitle.slice(dash + 3).trim()
+      }
     }
     root.mediaPlayer = "cliamp"
     root.mediaStatus = st === "playing" ? "Playing" : "Paused"
     root.mediaTitle = title || "No active media"
     root.mediaArtist = artist || "cliamp"
-    root.mediaPositionSec = Math.round(Number(snap.position) || 0)
-    root.mediaDurationSec = Math.round(Number(snap.duration) || 0)
+    root.mediaPositionSec = Math.max(0, Math.round(Number(snap.position) || 0))
+    root.mediaDurationSec = Math.max(0, Math.round(Number(snap.duration) || 0))
     return true
   }
 
   function applyMpris() {
-    var players = root.mprisPlayers
-    var active = null
-    for (var i = 0; i < players.length; i++) {
-      var p = players[i]
-      if (p && p.isPlaying) { active = p; break }
-      if (!active && p && (p.trackTitle || p.trackArtist)) active = p
-    }
+    var active = root.findActiveMprisPlayer()
     if (active) {
       root.mediaPlayer = active.identity || active.desktopEntry || "mpris"
       root.mediaStatus = active.isPlaying ? "Playing" : "Paused"
       root.mediaTitle = active.trackTitle || "No active media"
       root.mediaArtist = active.trackArtist || "MPRIS"
-      root.mediaPositionSec = Math.round(Number(active.position) || 0)
-      root.mediaDurationSec = Math.round(Number(active.length) || 0)
+      root.mediaPositionSec = Math.max(0, Math.round(Number(active.position) || 0))
+      root.mediaDurationSec = Math.max(0, Math.round(Number(active.length) || 0))
     } else {
       root.mediaPlayer = ""
       root.mediaStatus = "Stopped"
@@ -489,7 +550,10 @@ Item {
   Timer {
     id: cliampTimeout
     interval: 500
-    onTriggered: root.finishCliamp(false)
+    onTriggered: {
+      root.cliampRetryAt = Date.now() + 30000
+      root.finishCliamp(false)
+    }
   }
 
   Timer {
@@ -504,27 +568,41 @@ Item {
   // ===========================================================================
   // 7. Backlight watcher (one long-lived process that blocks on inotify)
   // ===========================================================================
+  property int _brightnessRestarts: 0
+  readonly property int _brightnessMaxRestarts: 8
+
   Timer {
     id: restartTimer
-    interval: 1000
+    interval: Math.min(30000, 1000 * Math.pow(2, Math.min(root._brightnessRestarts, 5)))
     repeat: false
-    onTriggered: brightnessWatcherProc.running = true
+    onTriggered: {
+      if (root.active && !brightnessWatcherProc.running) brightnessWatcherProc.running = true
+    }
   }
 
   Process {
     id: brightnessWatcherProc
-    running: true
+    running: root.active
     command: ["python3", "-u", root.scriptDir + "/backlight_watch.py"]
 
     stdout: SplitParser {
       splitMarker: "\n"
       onRead: function(line) {
         var val = parseInt(line.trim(), 10)
-        if (!isNaN(val) && val >= 0 && val <= 100) root.brightnessPercent = val
+        if (!isNaN(val) && val >= 0 && val <= 100) {
+          root._brightnessRestarts = 0
+          root.brightnessPercent = val
+        }
       }
     }
 
-    onExited: restartTimer.restart()
+    onExited: {
+      if (!root.active) return
+      if (root._brightnessRestarts < root._brightnessMaxRestarts) {
+        root._brightnessRestarts++
+        restartTimer.restart()
+      }
+    }
   }
 
   // ===========================================================================
@@ -571,13 +649,21 @@ Item {
     onTriggered: root.resolvePhysicalSink()
   }
 
-  onActiveChanged: if (active) {
-    root.resolvePhysicalSink()
-    root.refreshCaffeine()
+  onActiveChanged: {
+    if (active) {
+      root._brightnessRestarts = 0
+      restartTimer.stop()
+      if (!brightnessWatcherProc.running) brightnessWatcherProc.running = true
+      root.resolvePhysicalSink()
+      root.refreshCaffeine()
+    } else {
+      restartTimer.stop()
+      if (brightnessWatcherProc.running) brightnessWatcherProc.running = false
+    }
   }
 
   Component.onCompleted: {
-    if (!brightnessWatcherProc.running) brightnessWatcherProc.running = true
+    if (root.active && !brightnessWatcherProc.running) brightnessWatcherProc.running = true
     root.resolvePhysicalSink()
     root.refreshCaffeine()
   }

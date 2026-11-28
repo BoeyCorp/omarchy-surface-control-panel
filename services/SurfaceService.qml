@@ -69,12 +69,13 @@ Item {
 
   // ------------------------------------------------------- Pen and Dial
   readonly property var btDevices: Bluetooth.devices ? Bluetooth.devices.values : []
-  readonly property var pen: Model.accessoryState("pen", client.devices, btDevices)
-  readonly property var dial: Model.accessoryState("dial", client.devices, btDevices)
+  readonly property var pen: Model.accessoryState("pen", null, btDevices)
+  readonly property var dial: Model.accessoryState("dial", null, btDevices)
 
   readonly property bool penConnected: pen.awake
   readonly property int penBattery: pen.battery > 0 ? pen.battery : -1
-  readonly property bool dialConnected: dial.awake || !!(client.dial && client.dial.connected)
+  // BlueZ only: surfaced keeps the Dial's input device while its link sleeps.
+  readonly property bool dialConnected: dial.awake
   readonly property int dialBattery: dial.battery > 0 ? dial.battery : -1
   readonly property bool lowWarning: Model.isLow(pen, lowBattery) || Model.isLow(dial, lowBattery)
   readonly property string statusText: Model.tooltip(client.ready, pen, dial)
@@ -84,23 +85,32 @@ Item {
   property var lowNotified: ({})
 
   function checkLow(state) {
-    if (state.battery < 0) return
-    var notified = root.lowNotified[state.kind] === true
+    if (!state || state.battery < 0) return
+    var key = String(state.kind || "") + ":" + String(state.name || "").toLowerCase()
+    var notified = root.lowNotified[key] === true
     if (!notified && state.battery <= root.lowBattery) {
       Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "-u", "critical",
-        state.name + " battery low", state.battery + "% left. Charge it soon."])
+        "--", Model.sanitizeText(state.name) + " battery low", state.battery + "% left. Charge it soon."])
       var next = Object.assign({}, root.lowNotified)
-      next[state.kind] = true
+      next[key] = true
       root.lowNotified = next
     } else if (notified && state.battery > root.lowBattery + 5) {
       var cleared = Object.assign({}, root.lowNotified)
-      delete cleared[state.kind]
+      delete cleared[key]
       root.lowNotified = cleared
     }
   }
 
-  onPenChanged: checkLow(pen)
-  onDialChanged: checkLow(dial)
+  onPenChanged: {
+    checkLow(pen)
+    markAccessoriesDebounce.restart()
+  }
+  onDialChanged: {
+    checkLow(dial)
+    markAccessoriesDebounce.restart()
+  }
+  onBtDevicesChanged: markAccessoriesDebounce.restart()
+  onUpowerDevicesChanged: markAccessoriesDebounce.restart()
 
   // ------------------------------------------------------------ settings
   function setPen(key, value) { client.set("pen." + key, value) }
@@ -213,9 +223,11 @@ Item {
 
   function setTouch(key) {
     if (root.touchBusy || !root.touchUsable) return
+    var cmd = Model.touchCommand(root.touch && root.touch.settings, key)
+    if (!cmd) return
     root.touchError = ""
     root.touchBusy = true
-    touchProc.command = Model.touchCommand(root.touch.settings, key)
+    touchProc.command = cmd
     touchProc.running = true
   }
 
@@ -234,8 +246,7 @@ Item {
   property double nowMs: Date.now()
 
   readonly property var upowerDevices: UPower.devices ? UPower.devices.values : []
-  readonly property var accessories: Model.accessoryList(upowerDevices, btDevices, accessorySeen,
-    { pen: pen.awake, dial: dialConnected }, accessoryIds)
+  readonly property var accessories: Model.accessoryList(upowerDevices, btDevices, accessorySeen, null, accessoryIds)
 
   // Bluetooth product IDs by address, for the exact model of each drawing.
   // BlueZ keeps them for paired devices, so each address needs one query.
@@ -246,9 +257,7 @@ Item {
     if (idsProc.running) return
     var addresses = Model.accessoryAddressesToQuery(root.btDevices, root.accessoryIds, root.accessoryIdsTried)
     if (addresses.length === 0) return
-    var tried = Object.assign({}, root.accessoryIdsTried)
-    for (var i = 0; i < addresses.length; i++) tried[addresses[i]] = true
-    root.accessoryIdsTried = tried
+    idsProc.pendingAddresses = addresses.slice()
     idsProc.command = ["python3", root.scriptDir + "/accessory_models.py"].concat(addresses)
     idsProc.running = true
   }
@@ -256,21 +265,44 @@ Item {
   Process {
     id: idsProc
     property string buf: ""
+    property var pendingAddresses: []
     stdout: SplitParser { splitMarker: ""; onRead: function(chunk) { idsProc.buf += chunk } }
     onStarted: buf = ""
-    onExited: {
-      try { root.accessoryIds = Object.assign({}, root.accessoryIds, JSON.parse(buf)) } catch (e) {}
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        try { root.accessoryIds = Object.assign({}, root.accessoryIds, JSON.parse(buf)) } catch (e) {}
+        var tried = Object.assign({}, root.accessoryIdsTried)
+        for (var i = 0; i < idsProc.pendingAddresses.length; i++) tried[idsProc.pendingAddresses[i]] = true
+        root.accessoryIdsTried = tried
+      }
+      idsProc.pendingAddresses = []
       buf = ""
     }
   }
 
+  Timer {
+    id: markAccessoriesDebounce
+    interval: 250
+    repeat: false
+    onTriggered: root.markAccessories()
+  }
+
   // Record when each level changes; Model.accessoryList reads the map.
   function markAccessories() {
-    var list = Model.accessoryList(root.upowerDevices, root.btDevices, null)
+    var list = Model.accessoryList(root.upowerDevices, root.btDevices, null, null, root.accessoryIds)
     var next = Object.assign({}, root.accessorySeen)
     var changed = false
     for (var i = 0; i < list.length; i++) {
       var stamp = list[i].key + "@" + list[i].battery
+      // The last level by name: a pen moves from UPower to BlueZ when its
+      // link sleeps.
+      if (list[i].battery >= 0) {
+        var bKey = "battery:" + list[i].name.toLowerCase()
+        if (next[bKey] !== list[i].battery) {
+          next[bKey] = list[i].battery
+          changed = true
+        }
+      }
       if (next["level:" + list[i].key] !== stamp) {
         next["level:" + list[i].key] = stamp
         next[list[i].key] = Date.now()
@@ -314,10 +346,7 @@ Item {
 
   function refreshDeviceInfo() {
     if (!deviceProc.running) deviceProc.running = true
-    if (!displayProc.running) {
-      displayProc.command = ["python3", root.scriptDir + "/display_mode.py", "list", root.displayMonitor]
-      displayProc.running = true
-    }
+    root.requestDisplayList()
   }
 
   Process {
@@ -363,27 +392,61 @@ Item {
   property string displayMonitor: "eDP-1"
   property var displayInfo: null
   property bool displayBusy: false
+  property bool displayRefreshQueued: false
+  property string displayError: ""
   readonly property var refreshChoices: displayInfo
     ? Model.refreshOptions(displayInfo.availableModes, displayInfo.width, displayInfo.height) : []
   readonly property string refreshValue: displayInfo ? Number(displayInfo.refresh).toFixed(2) : ""
+
+  function applyDisplayInfo(obj) {
+    if (!obj || typeof obj !== "object") return false
+    var info = (obj.monitor && typeof obj.monitor === "object") ? obj.monitor : obj
+    if (info.width !== undefined && info.height !== undefined && info.refresh !== undefined) {
+      root.displayInfo = info
+      return true
+    }
+    return false
+  }
+
+  function requestDisplayList() {
+    if (displayProc.running) {
+      root.displayRefreshQueued = true
+      return
+    }
+    root.displayRefreshQueued = false
+    displayProc.command = ["python3", root.scriptDir + "/display_mode.py", "list", root.displayMonitor]
+    displayProc.running = true
+  }
 
   Process {
     id: displayProc
     property string buf: ""
     stdout: SplitParser { splitMarker: ""; onRead: function(chunk) { displayProc.buf += chunk } }
     onStarted: buf = ""
-    onExited: {
+    onExited: function(code) {
       try {
         var d = JSON.parse(buf)
-        if (!d.error) root.displayInfo = d
-      } catch (e) {}
+        if (d && d.error) {
+          root.displayError = String(d.error)
+        } else if (d && !d.error) {
+          root.displayInfo = d
+          root.displayError = ""
+        }
+      } catch (e) {
+        if (code !== 0) root.displayError = "Could not read display info."
+      }
       buf = ""
-      root.displayBusy = false
+      if (root.displayRefreshQueued) {
+        root.requestDisplayList()
+      } else {
+        root.displayBusy = false
+      }
     }
   }
 
   function setRefreshRate(hz) {
     if (root.displayBusy) return
+    root.displayError = ""
     root.displayBusy = true
     setRefreshProc.command = ["python3", root.scriptDir + "/display_mode.py", "set", root.displayMonitor, String(hz)]
     setRefreshProc.running = true
@@ -391,9 +454,23 @@ Item {
 
   Process {
     id: setRefreshProc
-    onExited: {
-      displayProc.command = ["python3", root.scriptDir + "/display_mode.py", "list", root.displayMonitor]
-      displayProc.running = true
+    property string buf: ""
+    stdout: SplitParser { splitMarker: ""; onRead: function(chunk) { setRefreshProc.buf += chunk } }
+    onStarted: buf = ""
+    onExited: function(code) {
+      var msg = null
+      try { msg = JSON.parse(buf) } catch (e) {}
+      buf = ""
+      if (code !== 0 || (msg && msg.error)) {
+        root.displayError = String((msg && (msg.error || msg.result)) || "Failed to set refresh rate.")
+      } else {
+        root.displayError = ""
+      }
+      if (root.applyDisplayInfo(msg)) {
+        root.displayBusy = false
+      } else {
+        root.requestDisplayList()
+      }
     }
   }
 
@@ -410,6 +487,7 @@ Item {
 
   function setPenFeel(key, value) {
     var v = Number(value)
+    if (!isFinite(v)) return
     if (key === "firmness") root.penFirmness = Math.max(0.4, Math.min(4, v))
     else if (key === "minWidth") root.penMinWidth = Math.max(0.02, Math.min(0.6, v))
     else if (key === "tiltShade") root.penTiltShade = Math.max(0, Math.min(5, v))
@@ -428,14 +506,18 @@ Item {
     penFeelSave.restart()
   }
 
+  function savePenFeelNow() {
+    penFeelFile.setText(JSON.stringify({
+      firmness: root.penFirmness, minWidth: root.penMinWidth,
+      tiltShade: root.penTiltShade, tiltStartAngle: root.penTiltStartAngle, tiltFullAngle: root.penTiltFullAngle
+    }, null, 2) + "\n")
+  }
+
   // A slider sends many values: write the file once it stops.
   Timer {
     id: penFeelSave
     interval: 600
-    onTriggered: penFeelFile.setText(JSON.stringify({
-      firmness: root.penFirmness, minWidth: root.penMinWidth,
-      tiltShade: root.penTiltShade, tiltStartAngle: root.penTiltStartAngle, tiltFullAngle: root.penTiltFullAngle
-    }, null, 2) + "\n")
+    onTriggered: root.savePenFeelNow()
   }
 
   FileView {
@@ -446,12 +528,14 @@ Item {
     onLoaded: {
       var d = {}
       try { d = JSON.parse(text()) || {} } catch (e) {}
-      if (d.firmness !== undefined) root.penFirmness = Math.max(0.4, Math.min(4, Number(d.firmness) || 1))
-      if (d.minWidth !== undefined) root.penMinWidth = Math.max(0.02, Math.min(0.6, Number(d.minWidth) || 0.1))
-      if (d.tiltShade !== undefined) root.penTiltShade = Math.max(0, Math.min(5, Number(d.tiltShade) || 0))
-      if (d.tiltStartAngle !== undefined) root.penTiltStartAngle = Math.max(0, Math.min(75, Number(d.tiltStartAngle) || 0))
-      if (d.tiltFullAngle !== undefined) root.penTiltFullAngle = Math.max(20, Math.min(85, Number(d.tiltFullAngle) || 70))
+      var v
+      if (d.firmness !== undefined && isFinite(v = Number(d.firmness))) root.penFirmness = Math.max(0.4, Math.min(4, v))
+      if (d.minWidth !== undefined && isFinite(v = Number(d.minWidth))) root.penMinWidth = Math.max(0.02, Math.min(0.6, v))
+      if (d.tiltShade !== undefined && isFinite(v = Number(d.tiltShade))) root.penTiltShade = Math.max(0, Math.min(5, v))
+      if (d.tiltStartAngle !== undefined && isFinite(v = Number(d.tiltStartAngle))) root.penTiltStartAngle = Math.max(0, Math.min(75, v))
+      if (d.tiltFullAngle !== undefined && isFinite(v = Number(d.tiltFullAngle))) root.penTiltFullAngle = Math.max(20, Math.min(85, v))
     }
+    onSaveFailed: function(error) { console.warn("SurfaceService: failed to save pen-feel.json:", error) }
   }
 
   // ------------------------------------------------ rotation lock
@@ -462,17 +546,23 @@ Item {
   readonly property int rotationValue: displayInfo && displayInfo.transform !== undefined ? Number(displayInfo.transform) : 0
   property int lockedRotation: 0
   property string rotationError: ""
+  property bool rotationPending: false
 
   function setRotation(n) {
     var t = Number(n)
-    if (root.displayBusy || !(t >= 0 && t <= 3)) return
+    if (!Number.isInteger(t) || t < 0 || t > 3) return
+    if (root.displayBusy && !rotateProc.running) return
     root.lockedRotation = t
     rotationFile.setText(JSON.stringify({ rotation: t }) + "\n")
     root.applyRotation()
   }
 
   function applyRotation() {
-    if (rotateProc.running) return
+    if (rotateProc.running) {
+      root.rotationPending = true
+      return
+    }
+    root.rotationPending = false
     root.displayBusy = true
     rotateProc.command = ["python3", root.scriptDir + "/display_mode.py", "rotate", root.displayMonitor, String(root.lockedRotation)]
     rotateProc.running = true
@@ -483,10 +573,17 @@ Item {
     stdout: StdioCollector { id: rotateOut }
     onExited: function(code) {
       var msg = {}
-      try { msg = JSON.parse(rotateOut.text) } catch (e) {}
+      try { msg = JSON.parse(rotateOut.text) || {} } catch (e) {}
       root.rotationError = code === 0 ? "" : String(msg.error || msg.result || "The rotation failed.")
-      displayProc.command = ["python3", root.scriptDir + "/display_mode.py", "list", root.displayMonitor]
-      displayProc.running = true
+      if (root.rotationPending) {
+        root.applyRotation()
+        return
+      }
+      if (root.applyDisplayInfo(msg)) {
+        root.displayBusy = false
+      } else {
+        root.requestDisplayList()
+      }
     }
   }
 
@@ -497,9 +594,18 @@ Item {
     atomicWrites: true
     onLoaded: {
       var t = 0
-      try { t = Number(JSON.parse(text()).rotation) || 0 } catch (e) {}
-      root.lockedRotation = Math.max(0, Math.min(3, t))
+      try { t = Number(JSON.parse(text()).rotation) } catch (e) { t = 0 }
+      if (!Number.isInteger(t) || t < 0 || t > 3) t = 0
+      root.lockedRotation = t
       if (root.lockedRotation !== 0) root.applyRotation()
+    }
+    onSaveFailed: function(error) { console.warn("SurfaceService: failed to save display.json:", error) }
+  }
+
+  Component.onDestruction: {
+    if (penFeelSave.running) {
+      penFeelSave.stop()
+      root.savePenFeelNow()
     }
   }
 

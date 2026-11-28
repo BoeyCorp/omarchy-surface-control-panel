@@ -98,7 +98,7 @@
       "state": "Region",
       "label": "Screenshot Region",
       "accent": "amber",
-      "command": ["/usr/share/omarchy/bin/omarchy-capture-region"]
+      "command": ["omarchy-capture-region"]
     },
     {
       "id": "capture-ocr",
@@ -107,7 +107,7 @@
       "state": "Text",
       "label": "Capture Text (OCR)",
       "accent": "amber",
-      "command": ["/usr/share/omarchy/bin/omarchy-capture-text"]
+      "command": ["omarchy-capture-text"]
     },
     {
       "id": "capture-qr",
@@ -116,7 +116,7 @@
       "state": "Scan",
       "label": "Scan QR Code",
       "accent": "amber",
-      "command": ["/usr/share/omarchy/bin/omarchy-capture-qr"]
+      "command": ["omarchy-capture-qr"]
     },
     {
       "id": "omarchy-menu",
@@ -125,7 +125,7 @@
       "state": "Shell",
       "label": "Omarchy Menu",
       "accent": "accent",
-      "command": ["/usr/share/omarchy/bin/omarchy-menu"]
+      "command": ["omarchy-menu"]
     }
   ]
 }

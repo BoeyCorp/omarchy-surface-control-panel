@@ -10,16 +10,20 @@
 //!   surface-iptsd-helper reset
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::{SystemTime, UNIX_EPOCH};
 use surface_core::touch::{IPTSD_FILE, TouchSettings};
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const USAGE: &str = "usage: surface-iptsd-helper set --touchscreen on|off --palm on|off --stylus on|off\n       surface-iptsd-helper reset";
 
 fn main() -> ExitCode {
+    // Deterministic file and directory permissions regardless of caller umask.
+    // SAFETY: umask has no preconditions and sets process-wide creation mask.
+    unsafe { libc::umask(0o022) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let settings = match parse(&args) {
         Ok(settings) => settings,
@@ -105,8 +109,8 @@ fn apply(settings: &TouchSettings) -> Result<String, String> {
     ))
 }
 
-/// Write through a temporary file in the same directory, then rename, so
-/// iptsd never reads half a file.
+/// Write through a unique temporary file in the same directory, then rename,
+/// so iptsd never reads half a file.
 fn write(path: &Path, content: &str) -> Result<(), String> {
     let dir = path.parent().expect("IPTSD_FILE has a directory");
     fs::DirBuilder::new()
@@ -114,22 +118,50 @@ fn write(path: &Path, content: &str) -> Result<(), String> {
         .mode(0o755)
         .create(dir)
         .map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let tmp = dir.join(".90-omarchy-surface.conf.tmp");
-    let _ = fs::remove_file(&tmp);
-    let result = (|| {
-        let mut file = OpenOptions::new()
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {}: {e}", dir.display()))?;
+
+    let mut tmp = PathBuf::new();
+    let mut opened = None;
+    for attempt in 0..16u32 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        tmp = dir.join(format!(
+            ".90-omarchy-surface.conf.tmp-{}-{nanos}-{attempt}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o644)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)?;
+            .open(&tmp)
+        {
+            Ok(file) => {
+                opened = Some(file);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("write {}: {e}", path.display())),
+        }
+    }
+    let Some(mut file) = opened else {
+        return Err(format!(
+            "write {}: no free temporary file name",
+            path.display()
+        ));
+    };
+    let result = (|| {
+        file.set_permissions(fs::Permissions::from_mode(0o644))?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         fs::rename(&tmp, path)
     })();
     result.map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("write {IPTSD_FILE}: {e}")
+        format!("write {}: {e}", path.display())
     })
 }
 
@@ -185,5 +217,27 @@ mod tests {
         assert!(parse(&args("reset now")).is_err());
         assert!(parse(&[]).is_err());
         assert!(parse(&args("delete")).is_err());
+    }
+
+    #[test]
+    fn write_sets_deterministic_permissions_and_cleans_up_tmp() {
+        let dir = std::env::temp_dir().join(format!("surface-iptsd-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("90-omarchy-surface.conf");
+        write(&target, "[Touchscreen]\nDisable = true\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "[Touchscreen]\nDisable = true\n"
+        );
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

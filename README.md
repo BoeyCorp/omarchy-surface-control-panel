@@ -34,6 +34,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the original feature plan. This README de
   - **Dial**: the current mode as large buttons, the wheel menu (turn modes on or off, change their order), haptics, hold time, detents and steps, per-app modes, and the custom mode commands.
   - **Touch**: touchscreen on or off, palm rejection, touch off near the pen (iptsd, through `pkexec`), and the monitor that touch maps to.
   - **Scratchpad** (pen calibration): pen drawing with pressure and **tilt shading** (lean the pen to draw a wider line), the eraser end of the pen, live pressure and tilt gauges, and Save PNG. A left column shows the pressure curve and the tilt curve. Sliders set the firmness, the lightest line, the shading, and the lean angles where the shading starts and is full. The values are in `pen-feel.json`.
+- **Third-party pens**: a Bluetooth pen with "pen" and "Surface" in its name (for example "Pen for Surface") shows in the accessory list with its battery. Pens that use the Microsoft Pen Protocol draw through the touchscreen, as the Surface Pen does. If the top button sends the Surface Pen keys (Super + F20, F19 or F18), the Pen page actions work for it too.
 - **Surface Dial menu**: hold the Dial to open the radial mode menu on screen (`ui/DialOverlay.qml`).
 - **Low-battery warning**: a notification when the Pen or the Dial drops to the `lowBattery` level.
 - **Australian dates**: all dates show as "Thu 22 Oct" or "30 Jun 2026", and times use 12-hour AM/PM.

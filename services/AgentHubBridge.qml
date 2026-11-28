@@ -113,11 +113,25 @@ Item {
     }
   }
 
+  onActiveChanged: {
+    if (active) {
+      root.refresh()
+      pollTimer.restart()
+    } else {
+      pollTimer.stop()
+    }
+  }
+
   Timer {
+    id: pollTimer
     interval: 10000
     running: root.active
     repeat: true
-    triggeredOnStart: true
+    triggeredOnStart: false
     onTriggered: root.refresh()
+  }
+
+  Component.onCompleted: {
+    if (root.active) root.refresh()
   }
 }

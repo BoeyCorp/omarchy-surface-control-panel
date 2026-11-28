@@ -13,6 +13,7 @@ var TOOLS = ["pen", "marker", "eraser", "line", "arrow", "rect", "ellipse"]
 var SHAPES = ["line", "arrow", "rect", "ellipse"]
 var BACKGROUNDS = ["plain", "grid", "dots", "lines"]
 var MAX_BOARDS = 12
+var MAX_UNDO = 60
 var MARKER_ALPHA = 0.35
 
 function isShape(tool) { return SHAPES.indexOf(tool) !== -1 }
@@ -21,17 +22,22 @@ function isShape(tool) { return SHAPES.indexOf(tool) !== -1 }
 // The history: {items, undo: [action], redo: [action]}. An action is
 // {add: item} or {clear: items}.
 
+function _pushUndo(stack, action) {
+  var next = stack.concat([action])
+  return next.length > MAX_UNDO ? next.slice(next.length - MAX_UNDO) : next
+}
+
 function emptyHistory(items) {
   return { items: Array.isArray(items) ? items.slice() : [], undo: [], redo: [] }
 }
 
 function addItem(h, item) {
-  return { items: h.items.concat([item]), undo: h.undo.concat([{ add: item }]), redo: [] }
+  return { items: h.items.concat([item]), undo: _pushUndo(h.undo, { add: item }), redo: [] }
 }
 
 function clearAll(h) {
   if (h.items.length === 0) return h
-  return { items: [], undo: h.undo.concat([{ clear: h.items }]), redo: [] }
+  return { items: [], undo: _pushUndo(h.undo, { clear: h.items }), redo: [] }
 }
 
 function undo(h) {
@@ -45,7 +51,7 @@ function redo(h) {
   if (h.redo.length === 0) return h
   var action = h.redo[h.redo.length - 1]
   var items = action.add ? h.items.concat([action.add]) : []
-  return { items: items, undo: h.undo.concat([action]), redo: h.redo.slice(0, -1) }
+  return { items: items, undo: _pushUndo(h.undo, action), redo: h.redo.slice(0, -1) }
 }
 
 // ---------- geometry ----------
@@ -183,7 +189,9 @@ function parseBoard(text, fallbackColor) {
     var points = []
     for (var j = 0; j < raw.points.length; j++) {
       var p = raw.points[j]
-      if (Array.isArray(p) && p.length === 3 && p.every(function(v) { return typeof v === "number" && isFinite(v) }))
+      if (Array.isArray(p) && p.length === 3
+          && p.every(function(v) { return typeof v === "number" && isFinite(v) })
+          && p[2] > 0 && p[2] <= 500)
         points.push([p[0], p[1], p[2]])
     }
     if (points.length === 0 || (isShape(tool) && points.length < 2)) continue
@@ -199,29 +207,38 @@ function normalizeIndex(raw) {
   var list = raw && Array.isArray(raw.boards) ? raw.boards : []
   var boards = []
   var seen = {}
+  var maxNum = 0
   for (var i = 0; i < list.length && boards.length < MAX_BOARDS; i++) {
     var b = list[i]
     var id = b && /^board-[0-9]+$/.test(String(b.id)) ? String(b.id) : ""
     if (!id || seen[id]) continue
     seen[id] = true
+    var num = Number(id.slice(6))
+    if (isFinite(num) && num > maxNum) maxNum = num
     boards.push({ id: id, name: String(b.name || "").trim().slice(0, 40) || ("Board " + (boards.length + 1)) })
   }
-  if (boards.length === 0) boards.push({ id: "board-1", name: "Board 1" })
+  if (boards.length === 0) {
+    boards.push({ id: "board-1", name: "Board 1" })
+    maxNum = 1
+  }
   var active = raw && seen[String(raw.active)] ? String(raw.active) : boards[0].id
-  return { version: 1, active: active, boards: boards }
+  var minNext = maxNum + 1
+  var rawNext = raw ? Number(raw.nextId) : NaN
+  var nextId = (isFinite(rawNext) && rawNext >= minNext) ? Math.floor(rawNext) : minNext
+  return { version: 1, active: active, nextId: nextId, boards: boards }
 }
 
 function addBoard(index) {
   var idx = normalizeIndex(index)
   if (idx.boards.length >= MAX_BOARDS) return idx
-  var n = 1
+  var n = idx.nextId
   var ids = idx.boards.map(function(b) { return b.id })
   while (ids.indexOf("board-" + n) !== -1) n++
   var names = idx.boards.map(function(b) { return b.name })
   var k = idx.boards.length + 1
   while (names.indexOf("Board " + k) !== -1) k++
   var board = { id: "board-" + n, name: "Board " + k }
-  return { version: 1, active: board.id, boards: idx.boards.concat([board]) }
+  return { version: 1, active: board.id, nextId: n + 1, boards: idx.boards.concat([board]) }
 }
 
 function renameBoard(index, id, name) {
@@ -241,7 +258,7 @@ function removeBoard(index, id) {
   if (at < 0) return idx
   var boards = idx.boards.filter(function(b) { return b.id !== id })
   var active = idx.active === id ? boards[Math.max(0, at - 1)].id : idx.active
-  return { version: 1, active: active, boards: boards }
+  return { version: 1, active: active, nextId: idx.nextId, boards: boards }
 }
 
 function selectBoard(index, id) {

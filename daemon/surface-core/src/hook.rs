@@ -4,6 +4,7 @@
 //! removes the plugin and `surface.lua` is gone.
 
 pub const HOOK_MARKER: &str = r#"module("hypr.surface")"#;
+const HOOK_MARKER_SINGLE: &str = "module('hypr.surface')";
 pub const HOOK_BLOCK: &str = "\n-- Surface accessories (omarchy-surface). Settings: ~/.config/hypr/surface.lua\n\
                               require(\"default.hypr.require_optional\").module(\"hypr.surface\")\n";
 
@@ -11,7 +12,7 @@ pub const HOOK_BLOCK: &str = "\n-- Surface accessories (omarchy-surface). Settin
 pub fn has_hook(content: &str) -> bool {
     content.lines().any(|line| {
         let line = line.trim_start();
-        !line.starts_with("--") && line.contains(HOOK_MARKER)
+        !line.starts_with("--") && (line.contains(HOOK_MARKER) || line.contains(HOOK_MARKER_SINGLE))
     })
 }
 
@@ -46,5 +47,14 @@ mod tests {
         let content = "-- require(\"default.hypr.require_optional\").module(\"hypr.surface\")\n";
         assert!(!has_hook(content));
         assert!(add_hook(content).is_some());
+    }
+
+    #[test]
+    fn single_quoted_hook_counts() {
+        let content = "require('default.hypr.require_optional').module('hypr.surface')\n";
+        assert!(has_hook(content));
+        assert_eq!(add_hook(content), None);
+        let commented = "-- require('default.hypr.require_optional').module('hypr.surface')\n";
+        assert!(!has_hook(commented));
     }
 }

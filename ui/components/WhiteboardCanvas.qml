@@ -35,6 +35,9 @@ ColumnLayout {
   property var history: Board.emptyHistory([])
   // The item being drawn, or null.
   property var current: null
+  // Active-pointer lock ("pen" | "eraser" | "touch" | "") so a resting palm
+  // never clobbers or ends an active stylus stroke.
+  property string activePointer: ""
 
   readonly property color fg: Color.foreground
   readonly property string notesDir: Quickshell.env("HOME") + "/Pictures/SurfaceNotes"
@@ -131,8 +134,26 @@ ColumnLayout {
   // returned) or at once (false): the write must finish on the old path.
   signal flushed()
   property bool flushing: false
+  property string activeStorePath: ""
+
+  function syncStorePath() {
+    if (!root.flushing && root.activeStorePath !== root.storePath) {
+      root.activeStorePath = root.storePath
+    }
+  }
+
+  onStorePathChanged: syncStorePath()
+  onFlushingChanged: if (!flushing) syncStorePath()
+  Component.onCompleted: syncStorePath()
+  Component.onDestruction: {
+    if (storeTimer.running && root.activeStorePath !== "") {
+      storeTimer.stop()
+      root.writeBoard()
+    }
+  }
+
   function flush() {
-    if (!storeTimer.running || root.storePath === "") return false
+    if (!storeTimer.running || root.activeStorePath === "") return false
     storeTimer.stop()
     root.flushing = true
     root.writeBoard()
@@ -147,7 +168,7 @@ ColumnLayout {
   }
 
   function writeBoard() {
-    if (root.storePath !== "") store.setText(Board.serializeBoard(root.history.items, root.background))
+    if (root.activeStorePath !== "") store.setText(Board.serializeBoard(root.history.items, root.background))
   }
 
   Timer {
@@ -158,7 +179,7 @@ ColumnLayout {
 
   FileView {
     id: store
-    path: root.storePath
+    path: root.activeStorePath
     printErrors: false
     atomicWrites: true
     onLoaded: root.takeBoard(Board.parseBoard(text(), String(Color.accent)))
@@ -171,23 +192,41 @@ ColumnLayout {
   // write (the same path) changes nothing.
   property string loadedPath: ""
   function takeBoard(board) {
-    if (root.loadedPath === root.storePath) return
-    root.loadedPath = root.storePath
+    if (root.loadedPath === root.activeStorePath) return
+    root.loadedPath = root.activeStorePath
     root.current = null
+    root.activePointer = ""
     root.history = Board.emptyHistory(board.items)
     root.background = board.background
     ink.redraw()
     live.requestPaint()
   }
 
+  Process {
+    id: saveDirProc
+    property string pendingPath: ""
+    command: ["mkdir", "-p", root.notesDir]
+    onExited: function(code) {
+      var path = pendingPath
+      pendingPath = ""
+      if (!path) return
+      if (code !== 0) {
+        Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
+          "Whiteboard not saved", "Could not create " + root.notesDir])
+        return
+      }
+      paper.grabToImage(function(result) {
+        var ok = result.saveToFile(path)
+        Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
+          ok ? "Whiteboard saved" : "Whiteboard not saved", ok ? path : ("Could not write " + path)])
+      })
+    }
+  }
+
   function save() {
-    Quickshell.execDetached(["mkdir", "-p", root.notesDir])
-    var path = root.notesDir + "/whiteboard-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
-    paper.grabToImage(function(result) {
-      var ok = result.saveToFile(path)
-      Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel",
-        ok ? "Whiteboard saved" : "Whiteboard not saved", ok ? path : ("Could not write " + path)])
-    })
+    if (saveDirProc.running) return
+    saveDirProc.pendingPath = root.notesDir + "/whiteboard-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".png"
+    saveDirProc.running = true
   }
 
   // ------------------------------------------------------------- parts
@@ -201,8 +240,8 @@ ColumnLayout {
     property bool selected: false
     property color tint: root.fg
     signal clicked()
-    Layout.preferredHeight: Style.space(40)
-    Layout.preferredWidth: Math.max(Style.space(44), btnText.implicitWidth + Style.space(20))
+    implicitHeight: Style.space(40)
+    implicitWidth: Math.max(Style.space(44), btnText.implicitWidth + Style.space(20))
     radius: Style.space(6)
     opacity: enabled ? 1 : 0.4
     color: selected ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, btnArea.pressed ? 0.4 : 0.26)
@@ -216,6 +255,7 @@ ColumnLayout {
         visible: btn.icon !== ""
         anchors.horizontalCenter: parent.horizontalCenter
         text: btn.icon
+        textFormat: Text.PlainText
         rotation: btn.iconRotation
         scale: btn.iconScale
         color: btn.selected ? Color.accent : btn.tint
@@ -226,6 +266,7 @@ ColumnLayout {
         id: btnText
         anchors.horizontalCenter: parent.horizontalCenter
         text: btn.text
+        textFormat: Text.PlainText
         color: btn.selected ? Color.accent : btn.tint
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -236,70 +277,86 @@ ColumnLayout {
   }
 
   // ----------------------------------------------------------- toolbar
-  RowLayout {
+  Flow {
     Layout.fillWidth: true
     spacing: Style.space(8)
 
-    Repeater {
-      model: [{ v: 3, l: "Fine" }, { v: 6, l: "Medium" }, { v: 12, l: "Bold" }]
-      delegate: ToolButton {
-        text: modelData.l
-        selected: root.size === modelData.v
-        onClicked: root.size = modelData.v
+    Row {
+      spacing: Style.space(6)
+      Repeater {
+        model: [{ v: 3, l: "Fine" }, { v: 6, l: "Medium" }, { v: 12, l: "Bold" }]
+        delegate: ToolButton {
+          width: implicitWidth
+          height: Style.space(40)
+          text: modelData.l
+          selected: root.size === modelData.v
+          onClicked: root.size = modelData.v
+        }
       }
     }
 
-    Item { Layout.preferredWidth: Style.space(4) }
-
-    Repeater {
-      model: [Color.accent, ThemeColors.green, ThemeColors.yellow, Color.urgent, ThemeColors.magenta, Color.foreground]
-      delegate: Rectangle {
-        Layout.preferredWidth: Style.space(30)
-        Layout.preferredHeight: Style.space(30)
-        radius: width / 2
-        color: modelData
-        border.width: String(root.inkColor) === String(modelData) ? 3 : 1
-        border.color: String(root.inkColor) === String(modelData) ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.3)
-        MouseArea {
-          anchors.fill: parent
-          anchors.margins: -Style.space(4)
-          onClicked: {
-            root.inkColor = modelData
-            if (root.tool === "eraser") root.tool = "pen"
+    Row {
+      spacing: Style.space(2)
+      Repeater {
+        model: [Color.accent, ThemeColors.green, ThemeColors.yellow, Color.urgent, ThemeColors.magenta, Color.foreground]
+        delegate: Item {
+          width: Style.space(40)
+          height: Style.space(40)
+          Rectangle {
+            anchors.centerIn: parent
+            width: Style.space(28)
+            height: width
+            radius: width / 2
+            color: modelData
+            border.width: String(root.inkColor) === String(modelData) ? 3 : 1
+            border.color: String(root.inkColor) === String(modelData) ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.3)
+          }
+          MouseArea {
+            anchors.fill: parent
+            onClicked: {
+              root.inkColor = modelData
+              if (root.tool === "eraser") root.tool = "pen"
+            }
           }
         }
       }
     }
 
-    Item { Layout.fillWidth: true }
-
-    Repeater {
-      model: [{ v: "plain", l: "Plain" }, { v: "grid", l: "Grid" }, { v: "dots", l: "Dots" }, { v: "lines", l: "Lines" }]
-      delegate: ToolButton {
-        text: modelData.l
-        selected: root.background === modelData.v
-        onClicked: root.setBackground(modelData.v)
+    Row {
+      spacing: Style.space(6)
+      Repeater {
+        model: [{ v: "plain", l: "Plain" }, { v: "grid", l: "Grid" }, { v: "dots", l: "Dots" }, { v: "lines", l: "Lines" }]
+        delegate: ToolButton {
+          width: implicitWidth
+          height: Style.space(40)
+          text: modelData.l
+          selected: root.background === modelData.v
+          onClicked: root.setBackground(modelData.v)
+        }
       }
     }
 
-    Item { Layout.preferredWidth: Style.space(4) }
-
-    ToolButton { text: "Undo"; enabled: root.history.undo.length > 0; onClicked: root.undo() }
-    ToolButton { text: "Redo"; enabled: root.history.redo.length > 0; onClicked: root.redo() }
-    // Clear in two taps. Undo brings the board back.
-    ToolButton {
-      id: clearButton
-      property bool armed: false
-      text: armed ? "Clear?" : "Clear"
-      tint: armed ? Color.urgent : root.fg
-      enabled: root.history.items.length > 0
-      onClicked: {
-        if (armed) { armed = false; root.clearBoard() }
-        else { armed = true; clearDisarm.restart() }
+    Row {
+      spacing: Style.space(6)
+      ToolButton { width: implicitWidth; height: Style.space(40); text: "Undo"; enabled: root.history.undo.length > 0; onClicked: root.undo() }
+      ToolButton { width: implicitWidth; height: Style.space(40); text: "Redo"; enabled: root.history.redo.length > 0; onClicked: root.redo() }
+      // Clear in two taps. Undo brings the board back.
+      ConfirmActionButton {
+        width: implicitWidth
+        height: Style.space(40)
+        idleText: "Clear"
+        armedText: "Clear?"
+        idleTint: root.fg
+        armedTint: Color.urgent
+        idleFillAlpha: 0.06
+        idleBorderAlpha: 0.2
+        horizontalPadding: Style.space(20)
+        minIdleWidth: Style.space(44)
+        enabled: root.history.items.length > 0
+        onConfirmed: root.clearBoard()
       }
-      Timer { id: clearDisarm; interval: 3000; onTriggered: clearButton.armed = false }
+      ToolButton { width: implicitWidth; height: Style.space(40); text: "Save PNG"; tint: Color.accent; onClicked: root.save() }
     }
-    ToolButton { text: "Save PNG"; tint: Color.accent; onClicked: root.save() }
   }
 
   // ------------------------------------------------- tool rail + board
@@ -323,8 +380,8 @@ ColumnLayout {
           { v: "ellipse", l: "Circle", i: "\udb81\udf66" }
         ]
         delegate: ToolButton {
-          Layout.preferredWidth: Style.space(76)
-          Layout.preferredHeight: Style.space(60)
+          Layout.preferredWidth: Style.space(72)
+          Layout.preferredHeight: Style.space(58)
           icon: modelData.i
           iconRotation: modelData.r || 0
           iconScale: modelData.s || 1
@@ -341,122 +398,163 @@ ColumnLayout {
       Layout.fillHeight: true
       spacing: 0
 
-    Rectangle {
-      id: paper
-      Layout.fillWidth: true
-      Layout.fillHeight: true
-      radius: Style.space(8)
-      color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.9)
-      border.width: 1
-      border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.16)
-      clip: true
+      Rectangle {
+        id: paper
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        radius: Style.space(8)
+        color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.9)
+        border.width: 1
+        border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.16)
+        clip: true
 
-      Canvas {
-        id: pattern
-        anchors.fill: parent
-        property string kind: root.background
-        onKindChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        onPaint: Board.drawBackground(getContext("2d"), kind, width, height,
-          String(Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)), Style.space(32))
-      }
-
-      Canvas {
-        id: ink
-        anchors.fill: parent
-        property bool fullRedraw: true
-        // [{item, from}]: the parts to draw at the next paint.
-        property var ops: []
-
-        function queue(item, from) {
-          ops.push({ item: item, from: from })
-          requestPaint()
+        Canvas {
+          id: pattern
+          anchors.fill: parent
+          property string kind: root.background
+          property color fgColor: root.fg
+          onKindChanged: requestPaint()
+          onFgColorChanged: requestPaint()
+          onWidthChanged: requestPaint()
+          onHeightChanged: requestPaint()
+          onPaint: Board.drawBackground(getContext("2d"), kind, width, height,
+            String(Qt.rgba(fgColor.r, fgColor.g, fgColor.b, 0.12)), Style.space(32))
         }
 
-        function redraw() {
-          fullRedraw = true
-          ops = []
-          requestPaint()
-        }
+        Canvas {
+          id: ink
+          anchors.fill: parent
+          property bool fullRedraw: true
+          // Coalesced [{item, from}] entries: each item appears at most once
+          // per paint with its lowest pending `from` index (O(K) instead of O(K^2)).
+          property var pendingOps: []
 
-        onWidthChanged: redraw()
-        onHeightChanged: redraw()
-
-        onPaint: {
-          var ctx = getContext("2d")
-          if (fullRedraw) {
-            fullRedraw = false
-            ops = []
-            ctx.clearRect(0, 0, width, height)
-            var items = root.history.items
-            for (var i = 0; i < items.length; i++) Board.drawItem(ctx, items[i])
-            // A pen stroke that is still on the board.
-            if (root.current && (root.current.tool === "pen" || root.current.tool === "eraser"))
-              Board.drawItem(ctx, root.current)
-            return
+          function queue(item, from) {
+            for (var i = 0; i < pendingOps.length; i++) {
+              if (pendingOps[i].item === item) {
+                if (from < pendingOps[i].from) pendingOps[i].from = from
+                requestPaint()
+                return
+              }
+            }
+            pendingOps.push({ item: item, from: from })
+            requestPaint()
           }
-          var list = ops
-          ops = []
-          for (var n = 0; n < list.length; n++) Board.drawItem(ctx, list[n].item, list[n].from)
+
+          function redraw() {
+            fullRedraw = true
+            pendingOps = []
+            requestPaint()
+          }
+
+          onWidthChanged: redraw()
+          onHeightChanged: redraw()
+
+          onPaint: {
+            var ctx = getContext("2d")
+            if (fullRedraw) {
+              fullRedraw = false
+              pendingOps = []
+              ctx.clearRect(0, 0, width, height)
+              var items = root.history.items
+              for (var i = 0; i < items.length; i++) Board.drawItem(ctx, items[i])
+              // A pen stroke that is still on the board.
+              if (root.current && (root.current.tool === "pen" || root.current.tool === "eraser"))
+                Board.drawItem(ctx, root.current)
+              return
+            }
+            var list = pendingOps
+            pendingOps = []
+            for (var n = 0; n < list.length; n++) Board.drawItem(ctx, list[n].item, list[n].from)
+          }
+        }
+
+        Canvas {
+          id: live
+          anchors.fill: parent
+          onPaint: {
+            var ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            var item = root.current
+            if (item && (item.tool === "marker" || Board.isShape(item.tool))) Board.drawItem(ctx, item)
+          }
+        }
+
+        // Pen tip: pressure from the tablet, tilt from the daemon.
+        PointHandler {
+          acceptedDevices: PointerDevice.Stylus
+          acceptedPointerTypes: PointerDevice.Pen
+          onActiveChanged: {
+            if (active) {
+              if (root.activePointer === "touch") root.end()
+              root.activePointer = "pen"
+              root.begin(point.position, point.pressure, false, true)
+            } else if (root.activePointer === "pen") {
+              root.end()
+              root.activePointer = ""
+            }
+          }
+          onPointChanged: if (active && root.activePointer === "pen") root.extend(point.position, point.pressure)
+        }
+
+        // The eraser end of the pen: erases with every tool.
+        PointHandler {
+          acceptedDevices: PointerDevice.Stylus
+          acceptedPointerTypes: PointerDevice.Eraser
+          onActiveChanged: {
+            if (active) {
+              if (root.activePointer === "touch") root.end()
+              root.activePointer = "eraser"
+              root.begin(point.position, 1, true, false)
+            } else if (root.activePointer === "eraser") {
+              root.end()
+              root.activePointer = ""
+            }
+          }
+          onPointChanged: if (active && root.activePointer === "eraser") root.extend(point.position, 1)
+        }
+
+        // Finger or mouse: the chosen tool, at a fixed medium pressure;
+        // ignored while a stylus pointer owns the active stroke.
+        PointHandler {
+          acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen
+          onActiveChanged: {
+            if (active) {
+              if (root.activePointer !== "") return
+              root.activePointer = "touch"
+              root.begin(point.position, 0.6, false, false)
+            } else if (root.activePointer === "touch") {
+              root.end()
+              root.activePointer = ""
+            }
+          }
+          onPointChanged: if (active && root.activePointer === "touch") root.extend(point.position, 0.6)
+        }
+
+        Text {
+          anchors.centerIn: parent
+          width: parent.width - Style.space(24)
+          visible: root.history.items.length === 0 && !root.current
+          text: "Draw with the Surface Pen or a finger. Pick a tool on the left.\nTurn the pen over to erase. The board stays until you clear it."
+          textFormat: Text.PlainText
+          wrapMode: Text.WordWrap
+          horizontalAlignment: Text.AlignHCenter
+          color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
         }
       }
 
-      Canvas {
-        id: live
-        anchors.fill: parent
-        onPaint: {
-          var ctx = getContext("2d")
-          ctx.clearRect(0, 0, width, height)
-          var item = root.current
-          if (item && (item.tool === "marker" || Board.isShape(item.tool))) Board.drawItem(ctx, item)
-        }
+      // The tabs start after the board's round corner. topMargin -1: the
+      // current tab covers the board's bottom border, so tab and board join.
+      RowLayout {
+        id: footerRow
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.space(10)
+        Layout.rightMargin: Style.space(10)
+        Layout.topMargin: -1
+        spacing: Style.space(4)
       }
-
-      // Pen tip: pressure from the tablet, tilt from the daemon.
-      PointHandler {
-        acceptedDevices: PointerDevice.Stylus
-        acceptedPointerTypes: PointerDevice.Pen
-        onActiveChanged: active ? root.begin(point.position, point.pressure, false, true) : root.end()
-        onPointChanged: if (active) root.extend(point.position, point.pressure)
-      }
-
-      // The eraser end of the pen: erases with every tool.
-      PointHandler {
-        acceptedDevices: PointerDevice.Stylus
-        acceptedPointerTypes: PointerDevice.Eraser
-        onActiveChanged: active ? root.begin(point.position, 1, true, false) : root.end()
-        onPointChanged: if (active) root.extend(point.position, 1)
-      }
-
-      // Finger or mouse: the chosen tool, at a fixed medium pressure.
-      PointHandler {
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen
-        onActiveChanged: active ? root.begin(point.position, 0.6, false, false) : root.end()
-        onPointChanged: if (active) root.extend(point.position, 0.6)
-      }
-
-      Text {
-        anchors.centerIn: parent
-        visible: root.history.items.length === 0 && !root.current
-        text: "Draw with the Surface Pen or a finger. Pick a tool on the left.\nTurn the pen over to erase. The board stays until you clear it."
-        horizontalAlignment: Text.AlignHCenter
-        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-      }
-    }
-
-    // The tabs start after the board's round corner. topMargin -1: the
-    // current tab covers the board's bottom border, so tab and board join.
-    RowLayout {
-      id: footerRow
-      Layout.fillWidth: true
-      Layout.leftMargin: Style.space(10)
-      Layout.rightMargin: Style.space(10)
-      Layout.topMargin: -1
-      spacing: Style.space(4)
-    }
     }
   }
 }

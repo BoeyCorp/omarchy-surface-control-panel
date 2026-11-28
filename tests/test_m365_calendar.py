@@ -783,10 +783,13 @@ class TestSyncStateAndCaches(unittest.TestCase):
         self.assertEqual([e["id"] for e in merge_partial_m365(fresh, cached)], ["a", "b", "later"])
 
     def test_ics_cache_needs_the_same_url(self) -> None:
+        import io
         body = "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+            stream = io.BytesIO(body.encode())
             resp = MagicMock()
-            resp.read.return_value = body.encode()
+            resp.read.side_effect = stream.read
+            resp.headers = {}
             resp.__enter__.return_value = resp
             with patch("urllib.request.urlopen", return_value=resp):
                 self.assertEqual(_fetch_ics_text("https://a.example/cal.ics"), (body, "live"))
@@ -835,7 +838,123 @@ class TestServeMode(unittest.TestCase):
                 patch.object(mod, "read_leveldb_strings", return_value=blob) as read:
             mod.get_omaoutlook_calendar_session()
             self.assertEqual(read.call_count, 1)
+        # Signed-out negative lookup is also cached against the same key.
+        with patch.object(mod, "leveldb_key", return_value=(("000001.log", 3, 3),)), \
+                patch.object(mod, "read_leveldb_strings", return_value="") as read:
+            self.assertEqual(mod.get_omaoutlook_calendar_session(), "")
+            self.assertEqual(mod.get_omaoutlook_calendar_session(), "")
+            self.assertEqual(read.call_count, 1)
         mod._session_cache.update(key=None, token="", expires=0)
+
+
+class TestSecurityAndHardening(unittest.TestCase):
+    UTC = dt.timezone.utc
+
+    def test_valarm_does_not_overwrite_vevent_description_or_teams_url(self) -> None:
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:valarm-test
+SUMMARY:Real Meeting
+DTSTART:20261020T040000Z
+DTEND:20261020T050000Z
+DESCRIPTION:Join https://teams.microsoft.com/l/meetup-join/19%3areal
+BEGIN:VALARM
+TRIGGER:-PT15M
+ACTION:DISPLAY
+DESCRIPTION:REMINDER
+SUMMARY:Alarm Title
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+"""
+        w_start = dt.datetime(2026, 10, 19, 0, 0, tzinfo=self.UTC)
+        w_end = dt.datetime(2026, 10, 22, 0, 0, tzinfo=self.UTC)
+        events = parse_ics_events(ics, w_start, w_end)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["title"], "Real Meeting")
+        self.assertIn("meetup-join/19%3areal", events[0]["teamsUrl"])
+        self.assertNotEqual(events[0]["description"], "REMINDER")
+
+    def test_rest_iso_preserves_offset_and_independent_end_timezone(self) -> None:
+        item = {
+            "Id": "tz-1",
+            "Subject": "Flight",
+            "Start": {"DateTime": "2026-10-20T10:00:00.1234567+08:00", "TimeZone": "UTC"},
+            "End": {"DateTime": "2026-10-20T14:00:00.0000000", "TimeZone": "Australia/Sydney"},
+        }
+        now = dt.datetime(2026, 10, 20, 0, 0, tzinfo=self.UTC)
+        ev = normalize_m365_rest_item(item, self.UTC, now - dt.timedelta(days=1), now + dt.timedelta(days=2))
+        self.assertIsNotNone(ev)
+        # 10:00:00.123+08:00 is 02:00:00.123 UTC, NOT 10:00 UTC.
+        self.assertEqual(ev["startMs"], int(dt.datetime(2026, 10, 20, 2, 0, tzinfo=self.UTC).timestamp() * 1000) + 123)
+        # 14:00 Australia/Sydney in Oct (AEDT, UTC+11) is 03:00 UTC.
+        self.assertEqual(ev["endMs"], int(dt.datetime(2026, 10, 20, 3, 0, tzinfo=self.UTC).timestamp() * 1000))
+
+    def test_rrule_bysetpos_multi_byday_duration_until_and_invalid_bymonth(self) -> None:
+        ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:last-biz-day
+SUMMARY:Month End Close
+DTSTART:20260930T090000Z
+DURATION:PT1H
+RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20261130
+END:VEVENT
+BEGIN:VEVENT
+UID:bad-bymonth
+SUMMARY:Broken Rule
+DTSTART:20261001T090000Z
+DTEND:20261001T100000Z
+RRULE:FREQ=YEARLY;BYMONTH=13
+END:VEVENT
+END:VCALENDAR
+"""
+        w_start = dt.datetime(2026, 10, 1, 0, 0, tzinfo=self.UTC)
+        w_end = dt.datetime(2026, 12, 5, 0, 0, tzinfo=self.UTC)
+        events = parse_ics_events(ics, w_start, w_end)
+        close_events = [e for e in events if e["title"] == "Month End Close"]
+        dates = [dt.datetime.fromtimestamp(e["startMs"] / 1000, self.UTC).date() for e in close_events]
+        # Oct 30 (Fri) and Nov 30 (Mon) — exactly 1 per month, including date-only UNTIL day!
+        self.assertEqual(dates, [dt.date(2026, 10, 30), dt.date(2026, 11, 30)])
+        self.assertEqual(close_events[0]["endMs"] - close_events[0]["startMs"], 3600 * 1000)
+
+    def test_unescape_and_html_sanitizer_hardening(self) -> None:
+        from scripts import m365_calendar as mod
+        self.assertEqual(mod.unescape_ics_text(r"C:\\new_folder\nLine 2"), "C:\\new_folder\nLine 2")
+        # Sentinel injection, <head> link leak, newline in href, and unclosed <a>.
+        html_body = (
+            '<head><a href="https://evil.example/head">HeadLink</a></head>'
+            '<p>Prefix \x000\x00 <a href="https://good.example/a">Good</a> '
+            '<a href="https://bad.example/x&#10;y">BadHref</a> '
+            '<a href="https://unclosed.example">Open</p><p>Still here</p>'
+        )
+        plain, rich = body_from_source(html_body, is_html=True)
+        self.assertNotIn("evil.example", rich)
+        self.assertNotIn("bad.example", rich)
+        self.assertIn("https://good.example/a", rich)
+        self.assertEqual(rich.count("https://good.example/a"), 1)
+        self.assertIn("Still here", plain)
+        self.assertIn("Still here", rich)
+
+    def test_ics_url_validation_and_redirect_blocking(self) -> None:
+        import io
+        import urllib.error
+        import urllib.request
+        from scripts import m365_calendar as mod
+        self.assertEqual(mod.validate_ics_url("http://example.com/a.ics")[0], "")
+        self.assertEqual(mod.validate_ics_url("https://127.0.0.1/a.ics")[0], "")
+        self.assertEqual(mod.validate_ics_url("https://localhost/a.ics")[0], "")
+        self.assertEqual(mod.validate_ics_url("https://example.com/a\n.ics")[0], "")
+        self.assertEqual(mod.validate_ics_url("webcal://example.com/a.ics")[0], "https://example.com/a.ics")
+
+        req = urllib.request.Request("https://outlook.office.com/api/v2.0/me/events",
+                                     headers={"Authorization": "Bearer secret"})
+        with self.assertRaises(urllib.error.HTTPError):
+            mod._NoRedirectHandler().redirect_request(req, None, 302, "Found", {}, "https://evil.example/")
+
+        with self.assertRaises(ValueError):
+            mod._read_bounded(io.BytesIO(b"x" * 100), max_bytes=50, deadline=__import__("time").monotonic() + 5)
 
 
 if __name__ == "__main__":

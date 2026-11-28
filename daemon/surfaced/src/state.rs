@@ -41,21 +41,21 @@ impl State {
     pub fn sync(&self) -> Result<Applied> {
         apply(&self.config, false)
     }
+}
 
-    pub fn status(&self) -> Value {
-        let hook_installed = fs::read_to_string(paths::hyprland_lua())
-            .map(|c| hook::has_hook(&c))
-            .unwrap_or(false);
-        json!({
-            "version": VERSION,
-            "api": API_VERSION,
-            "config_path": paths::config_file(),
-            "surface_lua": paths::surface_lua(),
-            "hook_installed": hook_installed,
-            "hyprland": hypr::request("version").is_ok(),
-            "devices": devices::scan(),
-        })
-    }
+pub fn status() -> Value {
+    let hook_installed = fs::read_to_string(paths::hyprland_lua())
+        .map(|c| hook::has_hook(&c))
+        .unwrap_or(false);
+    json!({
+        "version": VERSION,
+        "api": API_VERSION,
+        "config_path": paths::config_file(),
+        "surface_lua": paths::surface_lua(),
+        "hook_installed": hook_installed,
+        "hyprland": hypr::request("version").is_ok(),
+        "devices": devices::scan(),
+    })
 }
 
 fn read_config() -> Result<Config> {

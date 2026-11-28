@@ -17,7 +17,8 @@ post_install() {
     2. omarchy-surface apply
     3. If the panel is not installed yet: run install.sh in the panel repo.
     (packaging/install-local.sh in the panel repo does all these steps.)
-==> Dial scroll mode is off by default. To turn it on, see
+==> Dial scroll mode and Pen side-button right-click require /dev/uinput access,
+    which is off by default. To turn them on, see
     /usr/share/omarchy-surface/71-surface-dial-uinput.rules
 MSG
 }

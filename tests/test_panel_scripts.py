@@ -125,17 +125,52 @@ class TestAccessoryModels(unittest.TestCase):
 
 class TestAgentHubRobustness(unittest.TestCase):
     def test_null_values_in_the_cache_do_not_crash(self) -> None:
-        cache = {"todayPrompts": None, "todayCacheHitRate": None, "activeAgentCounts": {"claude": None, "codex": "2"},
-                 "providers": {}, "quotaGroups": None and []}
+        cache = {
+            "todayPrompts": None,
+            "todayCacheHitRate": None,
+            "activeAgentCounts": {"claude": None, "codex": "2"},
+            "agentStates": {"claude": None, "codex": "invalid"},
+            "providers": {"claude": None},
+            "quotaStatus": {"claude": None},
+            "quotaGroups": [{"name": None, "buckets": [{"id": "5h", "remainingFraction": "0.5"}, None]}, None],
+            "toolUsage": {"Bash": 5, "Read": None},
+        }
         status = build_status(cache, {"Claude"})
         self.assertEqual(status["todayPrompts"], 0)
         self.assertEqual(status["todayCacheHitRate"], 0.0)
         self.assertEqual(status["activeAgentCount"], 2)
+        self.assertEqual([t["name"] for t in status["topTools"]], ["Bash", "Read"])
+
+    def test_claude_quota_does_not_match_weekly_bucket_containing_5(self) -> None:
+        cache = {
+            "quotaGroups": [
+                {
+                    "name": "Claude Usage",
+                    "buckets": [
+                        {"id": "weekly-sonnet-4-5", "window": "7d", "remainingPercent": 15},
+                        {"id": "session-5h", "window": "5h", "remainingPercent": 82},
+                    ],
+                }
+            ]
+        }
+        status = build_status(cache, set(), NOW)
+        self.assertEqual(status["claudeQuotaLeft"], 82)
 
     def test_codex_match_needs_the_codex_program(self) -> None:
         self.assertEqual(classify_process(["nano", "codex.txt"]), "")
         self.assertEqual(classify_process(["git", "commit", "-m", "fix codex"]), "")
-        self.assertEqual(classify_process(["node", "/usr/bin/codex", "exec"]), "Codex")
+        self.assertEqual(classify_process(["grep", "claude --resume", "log.txt"]), "")
+        self.assertEqual(classify_process(["node", "--max-old-space-size=4096", "/usr/bin/codex", "exec"]), "Codex")
+
+    def test_device_ids_rejects_trailing_newline(self) -> None:
+        self.assertIsNone(device_ids("AA:BB:CC:DD:EE:FF\n"))
+
+    def test_backlight_watch_exits_on_broken_pipe(self) -> None:
+        from scripts import backlight_watch
+
+        with mock.patch.object(backlight_watch, "read_percent", return_value=50), \
+                mock.patch("sys.stdout.write", side_effect=BrokenPipeError):
+            self.assertEqual(backlight_watch.main(), 0)
 
 class TestAgentHubProviders(unittest.TestCase):
     def test_reads_the_one_provider(self) -> None:

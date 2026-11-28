@@ -8,11 +8,12 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use surface_core::paths;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const POINTER_TIMEOUT: Duration = Duration::from_millis(250);
 
 fn candidate_sockets() -> Vec<PathBuf> {
     candidates(".socket.sock")
@@ -23,7 +24,7 @@ fn candidate_sockets() -> Vec<PathBuf> {
 fn candidates(name: &str) -> Vec<PathBuf> {
     let base = paths::runtime_dir().join("hypr");
     let mut sockets = Vec::new();
-    if let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE") {
+    if let Some(sig) = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|s| !s.is_empty()) {
         sockets.push(base.join(sig).join(name));
     }
     if let Ok(entries) = std::fs::read_dir(&base) {
@@ -41,12 +42,17 @@ fn candidates(name: &str) -> Vec<PathBuf> {
 
 /// Send one command and return the full answer.
 pub fn request(command: &str) -> Result<String> {
+    request_with_timeout(command, TIMEOUT)
+}
+
+/// Send one command with an explicit socket timeout.
+pub fn request_with_timeout(command: &str, timeout: Duration) -> Result<String> {
     let mut last_error = anyhow!(
         "Hyprland is not running (no socket in {})",
         paths::runtime_dir().join("hypr").display()
     );
     for socket in candidate_sockets() {
-        match request_at(&socket, command) {
+        match request_at(&socket, command, timeout) {
             Ok(answer) => return Ok(answer),
             Err(e) => last_error = e,
         }
@@ -54,11 +60,11 @@ pub fn request(command: &str) -> Result<String> {
     Err(last_error)
 }
 
-fn request_at(socket: &PathBuf, command: &str) -> Result<String> {
+fn request_at(socket: &Path, command: &str, timeout: Duration) -> Result<String> {
     let mut stream =
         UnixStream::connect(socket).with_context(|| format!("connect {}", socket.display()))?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     stream.write_all(command.as_bytes())?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
@@ -107,10 +113,12 @@ pub fn monitors() -> Result<Vec<Monitor>> {
         .collect())
 }
 
-/// The class of the focused window, or "" if no window has focus.
-pub fn active_class() -> Result<String> {
+/// The class of the focused window on a specific Hyprland command socket,
+/// or "" if no window has focus.
+fn active_class_at(socket: &Path) -> Result<String> {
     let window: serde_json::Value =
-        serde_json::from_str(&request("j/activewindow")?).context("parse active window")?;
+        serde_json::from_str(&request_at(socket, "j/activewindow", TIMEOUT)?)
+            .context("parse active window")?;
     Ok(window["class"].as_str().unwrap_or_default().to_string())
 }
 
@@ -122,7 +130,8 @@ fn focus_event_class(line: &str) -> Option<&str> {
 
 /// Watch the focused window on the Hyprland event socket, and call
 /// `on_focus` with its class: once at each connection, then on each change.
-/// If Hyprland is not running or restarts, try again every 2 s.
+/// Emits `""` when the event socket disconnects. If Hyprland is not running
+/// or restarts, try again every 2 s.
 pub fn spawn_focus_watch(on_focus: impl Fn(String) + Send + 'static) {
     std::thread::Builder::new()
         .name("hypr-focus".into())
@@ -130,15 +139,26 @@ pub fn spawn_focus_watch(on_focus: impl Fn(String) + Send + 'static) {
             loop {
                 for socket in candidates(".socket2.sock") {
                     if let Ok(stream) = UnixStream::connect(&socket) {
-                        if let Ok(class) = active_class() {
+                        let cmd_socket = socket.with_file_name(".socket.sock");
+                        if let Ok(class) = active_class_at(&cmd_socket) {
                             on_focus(class);
                         }
-                        for line in BufReader::new(stream).lines() {
-                            let Ok(line) = line else { break };
-                            if let Some(class) = focus_event_class(&line) {
-                                on_focus(class.to_string());
+                        let mut reader = BufReader::new(stream);
+                        let mut buf = Vec::new();
+                        loop {
+                            buf.clear();
+                            match reader.read_until(b'\n', &mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    let line = String::from_utf8_lossy(&buf);
+                                    let line = line.trim_end_matches(['\r', '\n']);
+                                    if let Some(class) = focus_event_class(line) {
+                                        on_focus(class.to_string());
+                                    }
+                                }
                             }
                         }
+                        on_focus(String::new());
                         break;
                     }
                 }
@@ -158,9 +178,11 @@ pub struct Pointer {
 
 pub fn pointer() -> Result<Pointer> {
     let cursor: serde_json::Value =
-        serde_json::from_str(&request("j/cursorpos")?).context("parse cursor position")?;
+        serde_json::from_str(&request_with_timeout("j/cursorpos", POINTER_TIMEOUT)?)
+            .context("parse cursor position")?;
     let monitors: Vec<serde_json::Value> =
-        serde_json::from_str(&request("j/monitors")?).context("parse monitor list")?;
+        serde_json::from_str(&request_with_timeout("j/monitors", POINTER_TIMEOUT)?)
+            .context("parse monitor list")?;
     let (x, y) = (
         cursor["x"].as_f64().unwrap_or_default(),
         cursor["y"].as_f64().unwrap_or_default(),

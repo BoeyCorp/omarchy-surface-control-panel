@@ -7,6 +7,7 @@ Item {
   id: root
 
   property string icsUrl: ""
+  onIcsUrlChanged: root.refresh()
   property int refreshMinutes: 2
   // True while the panel is on screen. Hidden, the calendar syncs every 15
   // minutes (enough for the meeting alerts); shown, every refreshMinutes.
@@ -87,12 +88,21 @@ Item {
     }
     var request = root.queue[0]
     root.queue = root.queue.slice(1)
+    syncServer.inFlight = request
     // The ICS URL holds a secret token: it goes on stdin, which other local
     // users cannot read (unlike the command line or the environment).
-    request.icsUrl = root.icsUrl.trim()
+    var payload = Object.assign({}, request, { icsUrl: root.icsUrl.trim() })
+    delete payload._retries
     syncServer.busy = true
     syncServer.started = Date.now()
-    syncServer.write(JSON.stringify(request) + "\n")
+    syncServer.write(JSON.stringify(payload) + "\n")
+  }
+
+  function updateTodayKey(key) {
+    var next = String(key || "")
+    if (!next || next === root.todayKey) return
+    if (root.selectedDateKey === root.todayKey) root.selectedDateKey = next
+    root.todayKey = next
   }
 
   function takePayload(raw) {
@@ -102,12 +112,12 @@ Item {
     } catch (e) {
       console.warn("M365CalendarService: failed to parse JSON:", e)
       root.syncState = "error"
-      return
+      return false
     }
     // A failed sync keeps the last events, but says so in the header.
     if (!parsed || parsed.error) {
       root.syncState = "error: " + String((parsed && parsed.error) || "no answer")
-      return
+      return true
     }
     root.nowMs = Date.now()
     root.events = Array.isArray(parsed.events) ? parsed.events : []
@@ -117,7 +127,8 @@ Item {
     root.icsConfigured = parsed.icsConfigured === true
     root.lastSyncMs = Date.now()
     root.checkMeetingAlerts()
-    if (parsed.todayKey) root.todayKey = String(parsed.todayKey)
+    if (parsed.todayKey) root.updateTodayKey(parsed.todayKey)
+    return true
   }
 
   function openOutlookInbox() {
@@ -143,13 +154,17 @@ Item {
   // local events) falls back to that event's day in the Outlook calendar.
   function openEvent(ev) {
     var link = String((ev && ev.webLink) || "").trim()
-    // Only an https link: anything else could reach Omaoutlook as an option.
-    if (!/^https:\/\//i.test(link)) link = ""
+    // Only an https Outlook link: anything else could reach Omaoutlook as an
+    // option or redirect to an untrusted host.
+    if (!CalendarModel.isOutlookUrl(link)) link = ""
     if (!link) {
-      var parts = String((ev && ev.dateKey) || "").split("-")
-      link = parts.length === 3
-        ? "https://outlook.cloud.microsoft/calendar/view/day/" + parts[0] + "/" + Number(parts[1]) + "/" + Number(parts[2])
-        : "https://outlook.cloud.microsoft/calendar/view/workweek"
+      var dk = String((ev && ev.dateKey) || "").trim()
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dk)) {
+        var parts = dk.split("-")
+        link = "https://outlook.cloud.microsoft/calendar/view/day/" + Number(parts[0]) + "/" + Number(parts[1]) + "/" + Number(parts[2])
+      } else {
+        link = "https://outlook.cloud.microsoft/calendar/view/workweek"
+      }
     }
     // Omaoutlook shows the link in its running window, where it is, and
     // routes to the event inside the page (no reload).
@@ -184,6 +199,7 @@ Item {
     // True while a request waits for its answer line.
     property bool busy: false
     property double started: 0
+    property var inFlight: null
     command: ["python3", root.scriptPath, "--serve"]
     stdinEnabled: true
 
@@ -191,17 +207,33 @@ Item {
       onRead: function(line) {
         if (!line.trim()) return
         syncServer.busy = false
-        root.takePayload(line)
+        syncServer.inFlight = null
+        if (!root.takePayload(line)) {
+          // Framing desync: restart the server cleanly.
+          syncServer.running = false
+          return
+        }
         root.pump()
       }
     }
 
     onStarted: root.pump()
 
-    // The script stopped (a crash, or the watchdog). An open request failed;
-    // the next request starts the script again.
+    // The script stopped (a crash, or the watchdog). Re-queue non-sync
+    // mutations up to 2 retries so deletes are not silently dropped.
     onExited: function(exitCode) {
-      if (syncServer.busy) root.syncState = "error: the calendar script stopped (exit " + exitCode + ")"
+      var failed = syncServer.inFlight
+      syncServer.inFlight = null
+      if (syncServer.busy) {
+        root.syncState = "error: the calendar script stopped (exit " + exitCode + ")"
+        if (failed && failed.cmd !== "sync") {
+          var retries = Number(failed._retries || 0)
+          if (retries < 2) {
+            var retryReq = Object.assign({}, failed, { _retries: retries + 1 })
+            root.queue = [retryReq].concat(root.queue)
+          }
+        }
+      }
       syncServer.busy = false
       if (root.queue.length > 0) restartTimer.restart()
     }
@@ -222,6 +254,23 @@ Item {
     onTriggered: if (Date.now() - syncServer.started > 120000) syncServer.running = false
   }
 
+  property var activeAlerts: []
+
+  function escapeMarkup(s) {
+    return String(s || "")
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+  }
+
+  function removeActiveAlert(p) {
+    var next = []
+    for (var i = 0; i < root.activeAlerts.length; i++)
+      if (root.activeAlerts[i] !== p) next.push(root.activeAlerts[i])
+    root.activeAlerts = next
+  }
+
   function checkMeetingAlerts() {
     var due = CalendarModel.meetingAlertsDue(root.events, root.nowMs, root.alertLeadMinutes, root.alertedKeys)
     if (due.length === 0) return
@@ -238,11 +287,19 @@ Item {
 
   function sendMeetingAlert(ev) {
     var text = CalendarModel.meetingAlertText(ev, root.nowMs)
-    var link = String(ev.teamsUrl || ev.meetingUrl || "")
+    var rawLink = String((ev && (ev.teamsUrl || ev.meetingUrl)) || "").trim()
+    var link = (CalendarModel.isTeamsUrl(rawLink) || CalendarModel.isWebUrl(rawLink)) ? rawLink : ""
+    var summary = String(text.title || "Meeting").replace(/[\x00-\x1f\x7f]/g, " ")
+    var body = root.escapeMarkup(text.body)
     var cmd = ["notify-send", "-a", "Surface Control Panel", "-u", "critical", "-i", "x-office-calendar"]
     if (link) cmd.push("-A", "join=Join")
-    cmd.push("-A", "open=Open", "--", text.title, text.body)
-    var proc = alertProc.createObject(root, { eventData: ev, joinUrl: link, command: cmd })
+    cmd.push("-A", "open=Open", "--", summary, body)
+    var endMs = Number(ev && ev.endMs) || 0
+    var maxMs = 30 * 60000
+    var ttlMs = endMs > root.nowMs ? Math.min(maxMs, Math.max(60000, endMs - root.nowMs)) : maxMs
+    var proc = alertProc.createObject(root, { eventData: ev, joinUrl: link, ttlMs: ttlMs, command: cmd })
+    if (!proc) return
+    root.activeAlerts = root.activeAlerts.concat([proc])
     proc.running = true
   }
 
@@ -254,8 +311,19 @@ Item {
       id: proc
       property var eventData: null
       property string joinUrl: ""
+      property int ttlMs: 1800000
+      property bool cleaned: false
       stdout: StdioCollector { id: choice }
+      Timer {
+        interval: Math.max(60000, proc.ttlMs)
+        running: proc.running
+        repeat: false
+        onTriggered: proc.running = false
+      }
       onExited: {
+        if (proc.cleaned) return
+        proc.cleaned = true
+        root.removeActiveAlert(proc)
         var action = String(choice.text || "").trim()
         if (action === "join") {
           root.joinTeamsMeeting(proc.joinUrl)
@@ -286,13 +354,22 @@ Item {
       root.checkMeetingAlerts()
       // At midnight, move "today" forward. Keep the selection on today if
       // the user had not picked another date.
-      var key = CalendarModel.dateKeyFromDate(new Date(root.nowMs))
-      if (key !== root.todayKey) {
-        if (root.selectedDateKey === root.todayKey) root.selectedDateKey = key
-        root.todayKey = key
-      }
+      root.updateTodayKey(CalendarModel.dateKeyFromDate(new Date(root.nowMs)))
     }
   }
 
   Component.onCompleted: root.refresh()
+
+  Component.onDestruction: {
+    var alerts = root.activeAlerts.slice()
+    root.activeAlerts = []
+    for (var i = 0; i < alerts.length; i++) {
+      var p = alerts[i]
+      if (p) {
+        p.cleaned = true
+        p.running = false
+        p.destroy()
+      }
+    }
+  }
 }

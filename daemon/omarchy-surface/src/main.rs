@@ -63,6 +63,7 @@ enum Command {
 }
 
 const SERVICE: &str = "surfaced.service";
+const PKEXEC: &str = "/usr/bin/pkexec";
 const POLKIT_POLICY: &str = "/usr/share/polkit-1/actions/com.boeycorp.omarchy-surface.policy";
 
 const AFTER_SET: &str = "Examples:
@@ -157,7 +158,7 @@ fn run(cli: &Cli) -> Result<()> {
             // A fresh install has no running daemon yet: enable the service.
             let mut client = match Client::connect() {
                 Ok(client) => client,
-                Err(_) => start_daemon()?,
+                Err(_) => start_daemon(cli.json)?,
             };
             let answer = client.call("apply", json!({}))?;
             report_applied(cli, &answer)
@@ -212,10 +213,11 @@ fn run(cli: &Cli) -> Result<()> {
         }
         Command::Touch { key, value } => touch(cli, key.as_deref(), value.as_deref()),
         Command::Haptic => {
-            Client::connect()?.call("test-haptic", json!({}))?;
-            if !cli.json {
-                println!("Sent a haptic pulse.");
+            let answer = Client::connect()?.call("test-haptic", json!({}))?;
+            if cli.json {
+                return print_json(&answer);
             }
+            println!("Sent a haptic pulse.");
             Ok(())
         }
     }
@@ -265,13 +267,20 @@ fn touch(cli: &Cli, key: Option<&str>, value: Option<&str>) -> Result<()> {
     if !touch::helper_installed() {
         bail!("{} is not installed", touch::HELPER_PATH);
     }
-    let status = std::process::Command::new("pkexec")
-        .arg(touch::HELPER_PATH)
-        .args(touch::helper_args(&next))
-        .status()
-        .context("run pkexec")?;
+    let mut cmd = std::process::Command::new(PKEXEC);
+    cmd.arg(touch::HELPER_PATH).args(touch::helper_args(&next));
+    if cli.json {
+        // Keep stdout clean for JSON while preserving stdin/stderr for polkit.
+        cmd.stdout(std::process::Stdio::null());
+    }
+    let status = cmd.status().context("run pkexec")?;
     match status.code() {
-        Some(0) => Ok(()),
+        Some(0) => {
+            if cli.json {
+                return print_json(&json!(next));
+            }
+            Ok(())
+        }
         Some(126) | Some(127) => {
             bail!("not authorized (the password prompt was canceled or failed)")
         }
@@ -346,17 +355,23 @@ fn print_devices(list: &[Value]) {
 }
 
 /// Enable and start `surfaced.service`, then connect to the daemon.
-fn start_daemon() -> Result<Client> {
-    let status = std::process::Command::new("systemctl")
-        .args(["--user", "enable", "--now", SERVICE])
-        .status()
-        .context("cannot run systemctl")?;
+fn start_daemon(json: bool) -> Result<Client> {
+    let mut cmd = std::process::Command::new("systemctl");
+    cmd.args(["--user", "enable", "--now", SERVICE]);
+    if json {
+        cmd.stdout(std::process::Stdio::null());
+    }
+    let status = cmd.status().context("cannot run systemctl")?;
     if !status.success() {
         bail!(
             "`systemctl --user enable --now {SERVICE}` failed. Is the omarchy-surface package installed?"
         );
     }
-    println!("Enabled and started {SERVICE}");
+    if json {
+        eprintln!("Enabled and started {SERVICE}");
+    } else {
+        println!("Enabled and started {SERVICE}");
+    }
     let mut last = None;
     for _ in 0..20 {
         match Client::connect() {
@@ -455,12 +470,16 @@ fn doctor() -> Result<()> {
             Ok(_) => report("OK", format!("config is valid: {}", config_path.display())),
             Err(e) => report("FAIL", format!("config: {e}")),
         },
-        Err(_) => report(
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => report(
             "OK",
             format!(
                 "no config file yet, defaults in use ({})",
                 config_path.display()
             ),
+        ),
+        Err(e) => report(
+            "FAIL",
+            format!("cannot read {}: {e}", config_path.display()),
         ),
     }
 
@@ -534,41 +553,98 @@ fn doctor() -> Result<()> {
 
     let found = devices::scan();
     for kind in [devices::DeviceKind::Dial, devices::DeviceKind::Pen] {
-        match found.iter().find(|d| d.kind == kind) {
-            Some(d) => {
-                let access = std::fs::OpenOptions::new()
-                    .read(true)
-                    .open(&d.devnode)
-                    .is_ok();
-                if access {
-                    report(
-                        "OK",
-                        format!("{kind:?} connected: {} ({})", d.devnode, d.name),
-                    );
-                } else {
-                    report(
-                        "WARN",
-                        format!(
-                            "{kind:?} connected, but {} is not readable; check the udev rule",
-                            d.devnode
-                        ),
-                    );
-                }
-            }
-            None => report(
+        let matching: Vec<_> = found.iter().filter(|d| d.kind == kind).collect();
+        if matching.is_empty() {
+            report(
                 "WARN",
                 format!("{kind:?} not connected (it sleeps when idle)"),
-            ),
+            );
+            continue;
+        }
+        for d in matching {
+            let access = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&d.devnode)
+                .is_ok();
+            if access {
+                report(
+                    "OK",
+                    format!("{kind:?} connected: {} ({})", d.devnode, d.name),
+                );
+            } else {
+                report(
+                    "WARN",
+                    format!(
+                        "{kind:?} connected, but {} is not readable; check 70-surface-dial.rules",
+                        d.devnode
+                    ),
+                );
+            }
+        }
+    }
+
+    if let Some(hidraw) = devices::dial_nodes().and_then(|n| n.hidraw) {
+        let access = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&hidraw)
+            .is_ok();
+        if access {
+            report(
+                "OK",
+                format!("Dial hidraw accessible: {hidraw} (haptics and detents)"),
+            );
+        } else {
+            report(
+                "WARN",
+                format!(
+                    "Dial hidraw {hidraw} is not readable/writable (haptics and detents will not work); \
+                     check 70-surface-dial.rules"
+                ),
+            );
+        }
+    }
+
+    let styluses = devices::stylus_nodes();
+    if styluses.is_empty() {
+        if touch::iptsd_installed() {
+            report(
+                "WARN",
+                "IPTSD Virtual Stylus event node not found (is iptsd running?)".into(),
+            );
+        }
+    } else {
+        for node in styluses {
+            if std::fs::OpenOptions::new().read(true).open(&node).is_ok() {
+                report(
+                    "OK",
+                    format!(
+                        "IPTSD Virtual Stylus readable: {} (pen tilt and side button)",
+                        node.display()
+                    ),
+                );
+            } else {
+                report(
+                    "WARN",
+                    format!(
+                        "IPTSD Virtual Stylus {} is not readable; check 70-surface-dial.rules",
+                        node.display()
+                    ),
+                );
+            }
         }
     }
 
     match std::fs::OpenOptions::new().write(true).open("/dev/uinput") {
-        Ok(_) => report("OK", "/dev/uinput is writable (Dial scroll mode)".into()),
+        Ok(_) => report(
+            "OK",
+            "/dev/uinput is writable (Dial scroll mode and Pen side-button right-click)".into(),
+        ),
         Err(e) => report(
             "WARN",
             format!(
-                "/dev/uinput: {e}; the Dial scroll mode will not work. To turn it on, copy \
-                 /usr/share/omarchy-surface/71-surface-dial-uinput.rules to /etc/udev/rules.d/"
+                "/dev/uinput: {e}; Dial scroll mode and Pen side-button right-click will not work. \
+                 To turn them on, copy /usr/share/omarchy-surface/71-surface-dial-uinput.rules to /etc/udev/rules.d/"
             ),
         ),
     }

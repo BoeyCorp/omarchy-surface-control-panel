@@ -47,3 +47,20 @@ test("normalize drops bad entries from todo.json", () => {
   assert.deepEqual(plain(M.normalize(raw)).map(t => t.id), ["a"])
   assert.equal(M.normalize(null).length, 0)
 })
+
+test("normalize supports plain arrays, coerces done strictly, and validates finite timestamps", () => {
+  const raw = [
+    { id: "1", text: "Valid", done: true, createdMs: 1000, doneMs: 2000 },
+    { id: "2", text: "String done", done: "true", createdMs: Infinity, doneMs: 500 },
+    { id: "3", text: "Bad times", done: true, createdMs: -10, doneMs: NaN },
+    { id: {}, text: {} },
+    { id: "4", text: 123 },
+    ["nested"],
+  ]
+  const out = plain(M.normalize(raw))
+  assert.deepEqual(out, [
+    { id: "1", text: "Valid", done: true, createdMs: 1000, doneMs: 2000 },
+    { id: "2", text: "String done", done: false, createdMs: 0, doneMs: 0 },
+    { id: "3", text: "Bad times", done: true, createdMs: 0, doneMs: 0 },
+  ])
+})

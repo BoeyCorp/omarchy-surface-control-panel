@@ -29,8 +29,8 @@ RowLayout {
     id: button
     property string glyph: ""
     property int direction: 1
-    Layout.preferredWidth: Style.space(36)
-    Layout.preferredHeight: Style.space(32)
+    Layout.preferredWidth: Style.space(40)
+    Layout.preferredHeight: Style.space(38)
     radius: Style.space(6)
     color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, area.pressed ? 0.2 : 0.08)
     border.width: 1
@@ -39,6 +39,7 @@ RowLayout {
     Text {
       anchors.centerIn: parent
       text: button.glyph
+      textFormat: Text.PlainText
       color: root.fg
       font.family: Style.font.family
       font.pixelSize: Style.font.title
@@ -66,6 +67,7 @@ RowLayout {
   Text {
     Layout.fillWidth: true
     text: root.label
+    textFormat: Text.PlainText
     color: root.fg
     font.family: Style.font.family
     font.pixelSize: Style.font.body
@@ -78,6 +80,7 @@ RowLayout {
     Layout.preferredWidth: Style.space(64)
     horizontalAlignment: Text.AlignHCenter
     text: root.value + root.suffix
+    textFormat: Text.PlainText
     color: Color.accent
     font.family: Style.font.family
     font.pixelSize: Style.font.body

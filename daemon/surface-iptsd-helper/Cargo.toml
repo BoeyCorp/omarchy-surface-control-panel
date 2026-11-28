@@ -3,6 +3,7 @@ name = "surface-iptsd-helper"
 description = "Root helper for omarchy-surface: writes the iptsd touchscreen settings"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

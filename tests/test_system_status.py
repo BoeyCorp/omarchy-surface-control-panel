@@ -20,14 +20,16 @@ class TestSystemStatus(unittest.TestCase):
     def test_parse_tailscale(self) -> None:
         self.assertTrue(parse_tailscale("100.121.70.40"))
         self.assertTrue(parse_tailscale("100.64.0.1\n"))
-        # Outside 100.64.0.0/10: not a Tailscale address.
+        # Outside 100.64.0.0/10 or invalid octets: not a Tailscale address.
         self.assertFalse(parse_tailscale("100.10.0.1"))
+        self.assertFalse(parse_tailscale("100.64.foo.bar"))
         self.assertFalse(parse_tailscale("192.168.1.10"))
         self.assertFalse(parse_tailscale(""))
 
     def test_parse_wpctl_volume(self) -> None:
         self.assertEqual(parse_wpctl_volume("Volume: 0.45"), (45, False))
         self.assertEqual(parse_wpctl_volume("Volume: 1.00 [MUTED]"), (100, True))
+        self.assertEqual(parse_wpctl_volume("Node 42 not found"), (0, False))
         self.assertEqual(parse_wpctl_volume(""), (0, False))
 
     def test_collect_reads_audio_only_when_asked(self) -> None:

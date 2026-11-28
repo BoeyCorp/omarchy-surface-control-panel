@@ -19,6 +19,7 @@ ColumnLayout {
   Text {
     visible: root.label !== ""
     text: root.label
+    textFormat: Text.PlainText
     color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.72)
     font.family: Style.font.family
     font.pixelSize: Style.font.caption
@@ -33,7 +34,7 @@ ColumnLayout {
       delegate: Rectangle {
         readonly property bool selected: String(modelData.value) === root.value
         width: chipText.implicitWidth + Style.space(22)
-        height: Style.space(34)
+        height: Style.space(38)
         radius: Style.space(6)
         color: selected ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, chipArea.pressed ? 0.4 : 0.26)
           : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, chipArea.pressed ? 0.16 : 0.06)
@@ -44,6 +45,7 @@ ColumnLayout {
           id: chipText
           anchors.centerIn: parent
           text: modelData.label
+          textFormat: Text.PlainText
           color: parent.selected ? Color.accent : root.fg
           font.family: Style.font.family
           font.pixelSize: Style.font.caption

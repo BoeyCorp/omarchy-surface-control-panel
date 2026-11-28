@@ -52,9 +52,9 @@ impl TouchSettings {
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         let mut in_touchscreen = false;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('#') || line.starts_with(';') || line.is_empty() {
+        for raw_line in text.lines() {
+            let line = raw_line.split(['#', ';']).next().unwrap_or("").trim();
+            if line.is_empty() {
                 continue;
             }
             if line.starts_with('[') {
@@ -70,10 +70,10 @@ impl TouchSettings {
             let Some(value) = parse_bool(value.trim()) else {
                 continue;
             };
-            match key.trim() {
-                "Disable" => settings.touchscreen = !value,
-                "DisableOnPalm" => settings.disable_on_palm = value,
-                "DisableOnStylus" => settings.disable_on_stylus = value,
+            match key.trim().to_ascii_lowercase().as_str() {
+                "disable" => settings.touchscreen = !value,
+                "disableonpalm" => settings.disable_on_palm = value,
+                "disableonstylus" => settings.disable_on_stylus = value,
                 _ => {}
             }
         }
@@ -143,6 +143,23 @@ mod tests {
         assert!(!settings.disable_on_palm);
         assert!(settings.disable_on_stylus);
         assert!(settings.touchscreen);
+    }
+
+    #[test]
+    fn parse_strips_inline_comments_and_ignores_key_case() {
+        let text = "[touchscreen] # section comment\n\
+                    disable = true ; turn off touch\n\
+                    disableonpalm = yes # palm rejection\n\
+                    DISABLEONSTYLUS = on;stylus\n";
+        let settings = TouchSettings::parse(text);
+        assert_eq!(
+            settings,
+            TouchSettings {
+                touchscreen: false,
+                disable_on_palm: true,
+                disable_on_stylus: true,
+            }
+        );
     }
 
     #[test]

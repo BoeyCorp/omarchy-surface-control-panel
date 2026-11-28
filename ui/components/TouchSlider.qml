@@ -1,4 +1,5 @@
 import QtQuick 6.11
+import QtQuick.Layouts
 import qs.Commons
 import "../theme"
 
@@ -25,7 +26,6 @@ Rectangle {
   }
 
   signal valueMoved(int newValue)
-  signal iconTapped()
 
   readonly property color fillColor: {
     if (accentRole === "amber") return ThemeColors.yellow
@@ -60,15 +60,17 @@ Rectangle {
     color: root.fillColor
   }
 
-  Item {
+  RowLayout {
     anchors.fill: parent
     anchors.leftMargin: Style.space(14)
     anchors.rightMargin: Style.space(14)
+    spacing: Style.space(8)
 
     Text {
-      anchors.left: parent.left
-      anchors.verticalCenter: parent.verticalCenter
+      Layout.fillWidth: true
       text: root.label
+      textFormat: Text.PlainText
+      elide: Text.ElideRight
       color: Color.foreground
       font.family: Style.font.family
       font.pixelSize: Style.font.body
@@ -76,9 +78,8 @@ Rectangle {
     }
 
     Text {
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      text: root.dragging ? (String(root.dragValue) + "%") : (root.valueText !== "" ? root.valueText : (String(root.value) + "%"))
+      text: root.valueText !== "" ? root.valueText : (String(root.effectiveValue) + "%")
+      textFormat: Text.PlainText
       color: Color.foreground
       opacity: 0.85
       font.family: Style.font.family
@@ -94,6 +95,7 @@ Rectangle {
   //  - a tap (no drag) sets the value at the tapped point.
   MouseArea {
     anchors.fill: parent
+    preventStealing: true
 
     readonly property real threshold: Style.space(8)
     property real pressX: 0

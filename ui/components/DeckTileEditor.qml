@@ -22,6 +22,7 @@ Rectangle {
   signal saved(var tile)
   signal deleted(string id)
   signal moved(string id, int delta)
+  signal closed()
 
   readonly property color fg: Color.foreground
 
@@ -34,12 +35,17 @@ Rectangle {
     category = tile && tile.category ? String(tile.category) : "all"
     accent = tile && tile.accent ? String(tile.accent) : "accent"
     error = ""
-    deleteButton.armed = false
+    deleteButton.reset()
     shown = true
     labelField.focusInput()
   }
 
-  function close() { shown = false }
+  function close() {
+    if (!shown) return
+    shown = false
+    deleteButton.reset()
+    root.closed()
+  }
 
   function save() {
     var label = labelField.text.trim()
@@ -65,10 +71,18 @@ Rectangle {
   color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.72)
   focus: shown
   onShownChanged: if (shown) forceActiveFocus()
-  Keys.onEscapePressed: root.close()
+  Keys.onPressed: function(event) {
+    if (event.key === Qt.Key_Escape) root.close()
+    // Block all shortcut keys (including 1-5) while the modal is open.
+    event.accepted = true
+  }
 
-  // A tap on the dim area closes the sheet.
+  // A tap on the dim area closes the sheet; wheel events stay blocked.
   MouseArea { anchors.fill: parent; onClicked: root.close() }
+  WheelHandler {
+    acceptedDevices: PointerDevice.AllDevices
+    onWheel: function(event) { event.accepted = true }
+  }
 
   component Field: ColumnLayout {
     id: field
@@ -76,12 +90,14 @@ Rectangle {
     property string placeholder: ""
     property alias text: input.text
     property bool mono: false
+    property int maximumLength: 120
     function focusInput() { input.forceActiveFocus() }
     Layout.fillWidth: true
     spacing: Style.space(4)
 
     Text {
       text: field.label
+      textFormat: Text.PlainText
       color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.72)
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
@@ -101,17 +117,23 @@ Rectangle {
         anchors.rightMargin: Style.space(10)
         verticalAlignment: TextInput.AlignVCenter
         clip: true
+        maximumLength: field.maximumLength
         color: root.fg
         selectionColor: Color.accent
         font.family: field.mono ? "monospace" : Style.font.family
         font.pixelSize: Style.font.body
         onAccepted: root.save()
+        Keys.onEscapePressed: function(event) {
+          root.close()
+          event.accepted = true
+        }
       }
       Text {
         anchors.fill: input
         verticalAlignment: Text.AlignVCenter
         visible: input.text === "" && !input.activeFocus
         text: field.placeholder
+        textFormat: Text.PlainText
         color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -137,6 +159,7 @@ Rectangle {
       id: btnText
       anchors.centerIn: parent
       text: btn.text
+      textFormat: Text.PlainText
       color: btn.tint
       font.family: Style.font.family
       font.pixelSize: Style.font.body
@@ -172,18 +195,19 @@ Rectangle {
 
         Text {
           text: root.isNew ? "New tile" : "Edit tile"
+          textFormat: Text.PlainText
           color: root.fg
           font.family: Style.font.family
           font.pixelSize: Style.font.title
           font.bold: true
         }
 
-        Field { id: labelField; label: "Label"; placeholder: "Code & Primary" }
+        Field { id: labelField; label: "Label"; placeholder: "Code & Primary"; maximumLength: 120 }
         RowLayout {
           Layout.fillWidth: true
           spacing: Style.space(12)
-          Field { id: badgeField; label: "Badge (top left)"; placeholder: "WS 1" }
-          Field { id: stateField; label: "Subtitle (top right)"; placeholder: "Ultrawide" }
+          Field { id: badgeField; label: "Badge (top left)"; placeholder: "WS 1"; maximumLength: 32 }
+          Field { id: stateField; label: "Subtitle (top right)"; placeholder: "Ultrawide"; maximumLength: 48 }
         }
         Field {
           id: commandField
@@ -192,6 +216,7 @@ Rectangle {
             : "Command (runs with no shell; use \"quotes\" for spaces)"
           placeholder: root.hasAction ? "" : "omarchy-launch-browser"
           mono: true
+          maximumLength: 512
         }
 
         ChoiceChips {
@@ -217,6 +242,7 @@ Rectangle {
           visible: root.error !== ""
           Layout.fillWidth: true
           text: root.error
+          textFormat: Text.PlainText
           color: Color.urgent
           font.family: Style.font.family
           font.pixelSize: Style.font.body
@@ -239,18 +265,22 @@ Rectangle {
             onClicked: root.moved(root.tile.id, 1)
           }
           // Delete in two taps, as on the calendar cards.
-          SheetButton {
+          ConfirmActionButton {
             id: deleteButton
-            property bool armed: false
             visible: !root.isNew
-            text: armed ? "Delete?" : "Delete"
-            tint: Color.urgent
-            primary: armed
-            onClicked: {
-              if (armed) { root.deleted(root.tile.id); root.close() }
-              else { armed = true; disarm.restart() }
-            }
-            Timer { id: disarm; interval: 3000; onTriggered: deleteButton.armed = false }
+            Layout.preferredHeight: Style.space(44)
+            Layout.preferredWidth: implicitWidth
+            radius: Style.space(8)
+            idleText: "Delete"
+            armedText: "Delete?"
+            idleTint: Color.urgent
+            armedTint: Color.urgent
+            horizontalPadding: Style.space(28)
+            minIdleWidth: Style.space(64)
+            minArmedWidth: Style.space(76)
+            idleFontSize: Style.font.body
+            armedFontSize: Style.font.body
+            onConfirmed: { root.deleted(root.tile.id); root.close() }
           }
           Item { Layout.fillWidth: true }
           SheetButton { text: "Cancel"; onClicked: root.close() }

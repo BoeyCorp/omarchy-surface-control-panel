@@ -17,6 +17,7 @@ Item {
   property bool editing: false
   // The edited deck. The panel saves it to deck.json.
   signal deckEdited(var deck)
+  signal focusRestoreRequested()
 
   readonly property var normalized: DeckModel.normalizeDeck(root.deckData)
   readonly property var categories: normalized.categories
@@ -70,72 +71,74 @@ Item {
       Layout.fillWidth: true
       spacing: Style.space(8)
 
-    // Category pills. They scroll sideways when they do not fit.
-    Flickable {
-      Layout.fillWidth: true
-      Layout.preferredHeight: Style.space(44)
-      contentWidth: pillRow.implicitWidth
-      flickableDirection: Flickable.HorizontalFlick
-      boundsBehavior: Flickable.StopAtBounds
-      clip: true
+      // Category pills. They scroll sideways when they do not fit.
+      Flickable {
+        Layout.fillWidth: true
+        Layout.preferredHeight: Style.space(44)
+        contentWidth: pillRow.implicitWidth
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
 
-      Row {
-        id: pillRow
-        spacing: Style.space(8)
+        Row {
+          id: pillRow
+          spacing: Style.space(8)
 
-        Repeater {
-          model: root.categories
-          delegate: Rectangle {
-            height: Style.space(44)
-            width: catLabel.implicitWidth + Style.space(28)
-            radius: Style.space(8)
-            color: root.selectedCategory === modelData.id
-              ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.24)
-              : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06)
-            border.width: 1
-            border.color: root.selectedCategory === modelData.id
-              ? Color.accent
-              : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.14)
+          Repeater {
+            model: root.categories
+            delegate: Rectangle {
+              height: Style.space(44)
+              width: catLabel.implicitWidth + Style.space(28)
+              radius: Style.space(8)
+              color: root.selectedCategory === modelData.id
+                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.24)
+                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06)
+              border.width: 1
+              border.color: root.selectedCategory === modelData.id
+                ? Color.accent
+                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.14)
 
-            Text {
-              id: catLabel
-              anchors.centerIn: parent
-              text: modelData.label
-              color: Color.foreground
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-              font.bold: root.selectedCategory === modelData.id
-            }
+              Text {
+                id: catLabel
+                anchors.centerIn: parent
+                text: modelData.label
+                textFormat: Text.PlainText
+                color: Color.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: root.selectedCategory === modelData.id
+              }
 
-            MouseArea {
-              anchors.fill: parent
-              onClicked: root.selectedCategory = modelData.id
+              MouseArea {
+                anchors.fill: parent
+                onClicked: root.selectedCategory = modelData.id
+              }
             }
           }
         }
       }
-    }
 
-    Rectangle {
-      Layout.preferredHeight: Style.space(44)
-      Layout.preferredWidth: editText.implicitWidth + Style.space(28)
-      radius: Style.space(8)
-      color: root.editing
-        ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, editArea.pressed ? 0.4 : 0.24)
-        : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, editArea.pressed ? 0.16 : 0.06)
-      border.width: 1
-      border.color: root.editing ? Color.accent : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.14)
-      Text {
-        id: editText
-        anchors.centerIn: parent
-        text: root.editing ? "Done" : "\u270e Edit"
-        color: root.editing ? Color.accent : Color.foreground
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        font.bold: root.editing
+      Rectangle {
+        Layout.preferredHeight: Style.space(44)
+        Layout.preferredWidth: editText.implicitWidth + Style.space(28)
+        radius: Style.space(8)
+        color: root.editing
+          ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, editArea.pressed ? 0.4 : 0.24)
+          : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, editArea.pressed ? 0.16 : 0.06)
+        border.width: 1
+        border.color: root.editing ? Color.accent : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.14)
+        Text {
+          id: editText
+          anchors.centerIn: parent
+          text: root.editing ? "Done" : "\u270e Edit"
+          textFormat: Text.PlainText
+          color: root.editing ? Color.accent : Color.foreground
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          font.bold: root.editing
+        }
+        MouseArea { id: editArea; anchors.fill: parent; onClicked: root.editing = !root.editing }
       }
-      MouseArea { id: editArea; anchors.fill: parent; onClicked: root.editing = !root.editing }
-    }
     }
 
     // Empty category (or an empty deck.json).
@@ -146,13 +149,14 @@ Item {
       horizontalAlignment: Text.AlignHCenter
       verticalAlignment: Text.AlignVCenter
       text: "No shortcuts in this category.\nTap \u201c\u270e Edit\u201d to add one."
+      textFormat: Text.PlainText
       color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.6)
       font.family: Style.font.family
       font.pixelSize: Style.font.body
     }
 
-    // 4-column touch grid. The tiles share the height, but never get lower
-    // than tileMinHeight: with more tiles, the grid scrolls.
+    // Responsive touch grid (2 / 3 / 4 columns). The tiles share the height,
+    // but never get lower than tileMinHeight: with more tiles, the grid scrolls.
     Flickable {
       id: gridFlick
       visible: root.visibleTiles.length > 0 || root.editing
@@ -166,7 +170,7 @@ Item {
       GridLayout {
         id: grid
         width: gridFlick.width
-        columns: 4
+        columns: width < Style.space(800) ? 2 : (width < Style.space(1080) ? 3 : 4)
         rowSpacing: Style.space(10)
         columnSpacing: Style.space(10)
 
@@ -199,7 +203,9 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.margins: Style.space(8)
                 text: "\u270e"
+                textFormat: Text.PlainText
                 color: Color.foreground
+                font.family: Style.font.family
                 font.pixelSize: Style.font.body
               }
             }
@@ -218,6 +224,7 @@ Item {
           Text {
             anchors.centerIn: parent
             text: "+ New tile"
+            textFormat: Text.PlainText
             color: Color.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.body
@@ -239,9 +246,10 @@ Item {
   DeckTileEditor {
     id: editor
     anchors.fill: parent
-    categories: DeckModel.normalizeDeck(root.deckData).categories
+    categories: root.categories
     onSaved: function(tile) { root.deckEdited(DeckModel.saveTile(root.deckData, tile)) }
     onDeleted: function(id) { root.deckEdited(DeckModel.removeTile(root.deckData, id)) }
     onMoved: function(id, delta) { root.deckEdited(DeckModel.moveTile(root.deckData, id, delta, root.selectedCategory)) }
+    onClosed: root.focusRestoreRequested()
   }
 }

@@ -100,18 +100,20 @@ impl Engine {
     }
 
     /// The focused window changed. `app` is the mode of its rule, if any.
-    /// The mode can be one that is not in `modes`.
+    /// The mode can be one that is not in `modes`. An open menu closes so
+    /// confirming it cannot write to the wrong app rule.
     pub fn set_app(&mut self, app: Option<DialMode>) -> Vec<Output> {
+        let mut outputs = self.close_menu();
         let before = self.mode();
         self.app = app;
         let mode = self.mode();
-        if mode == before {
-            return Vec::new();
+        if mode != before {
+            outputs.push(Output::ModeChanged {
+                mode,
+                announce: false,
+            });
         }
-        vec![Output::ModeChanged {
-            mode,
-            announce: false,
-        }]
+        outputs
     }
 
     fn choose(&mut self, mode: DialMode) {
@@ -157,14 +159,14 @@ impl Engine {
             }];
         };
         menu.last_input = now;
-        menu.remainder += steps;
+        menu.remainder = menu.remainder.saturating_add(steps);
         let moves = menu.remainder / self.detents_per_item;
         menu.remainder %= self.detents_per_item;
         if moves == 0 {
             return Vec::new();
         }
-        let count = self.modes.len() as i32;
-        menu.selected = (menu.selected as i32 + moves).rem_euclid(count) as usize;
+        let count = self.modes.len() as i64;
+        menu.selected = (menu.selected as i64 + i64::from(moves)).rem_euclid(count) as usize;
         vec![Output::Menu {
             selected: menu.selected,
         }]
@@ -533,5 +535,25 @@ mod tests {
         assert_eq!(e.app_mode(), Some(DialMode::Media));
         e.set_app(None);
         assert_eq!(e.mode(), DialMode::Volume);
+    }
+
+    #[test]
+    fn set_app_closes_an_open_menu() {
+        let (mut e, t) = engine();
+        open_menu(&mut e, t);
+        assert_eq!(e.menu_selected(), Some(0));
+        let out = e.set_app(Some(DialMode::Zoom));
+        assert_eq!(
+            out,
+            vec![
+                Output::MenuClosed,
+                Output::ModeChanged {
+                    mode: DialMode::Zoom,
+                    announce: false,
+                }
+            ]
+        );
+        assert_eq!(e.menu_selected(), None);
+        assert_eq!(e.mode(), DialMode::Zoom);
     }
 }

@@ -29,6 +29,7 @@ Item {
       Text {
         Layout.fillWidth: true
         text: root.label
+        textFormat: Text.PlainText
         color: root.fg
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -38,6 +39,7 @@ Item {
         Layout.fillWidth: true
         visible: root.description !== ""
         text: root.description
+        textFormat: Text.PlainText
         color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.72)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -60,7 +62,7 @@ Item {
         y: Style.space(3)
         x: root.checked ? parent.width - width - Style.space(3) : Style.space(3)
         color: root.checked ? Color.background : root.fg
-        Behavior on x { NumberAnimation { duration: 120 } }
+        Behavior on x { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
       }
     }
   }

@@ -3,6 +3,7 @@ name = "surface-core"
 description = "Shared config, protocol, and Hyprland Lua generator for omarchy-surface"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

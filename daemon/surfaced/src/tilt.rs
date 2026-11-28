@@ -15,25 +15,20 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use surface_core::devices::{self, ABS_TILT_X, ABS_TILT_Y};
 use tokio::sync::broadcast;
 
 use crate::dial::hw::InputEvent;
 
-const STYLUS_NAME: &str = "IPTSD Virtual Stylus";
 const EV_SYN: u16 = 0x00;
 const EV_ABS: u16 = 0x03;
 const SYN_REPORT: u16 = 0;
-const ABS_TILT_X: u16 = 0x1a;
-const ABS_TILT_Y: u16 = 0x1b;
 /// At most 60 tilt messages each second.
 const MIN_INTERVAL: Duration = Duration::from_micros(16_667);
 /// While a client watches and the stylus is away: look again this often.
 const RETRY: Duration = Duration::from_secs(2);
-/// While no client watches: check this often for one.
-const IDLE: Duration = Duration::from_millis(300);
 
 /// `struct input_absinfo`: value, minimum, maximum, fuzz, flat, resolution.
 #[repr(C)]
@@ -55,32 +50,65 @@ const fn eviocgabs(axis: u16) -> u64 {
         | (0x40 + axis as u64)
 }
 
+struct TiltControl {
+    watchers: usize,
+    last: Option<Value>,
+}
+
 #[derive(Clone)]
 pub struct TiltHandle {
-    watchers: Arc<AtomicUsize>,
+    control: Arc<(Mutex<TiltControl>, Condvar)>,
     pub events: broadcast::Sender<Value>,
 }
 
 /// Counts one watching client while it lives.
-pub struct TiltGuard(Arc<AtomicUsize>);
+pub struct TiltGuard(Arc<(Mutex<TiltControl>, Condvar)>);
 
 impl TiltHandle {
     pub fn watch(&self) -> TiltGuard {
-        self.watchers.fetch_add(1, Ordering::Relaxed);
-        TiltGuard(self.watchers.clone())
+        let (lock, cvar) = &*self.control;
+        let mut guard = lock.lock().expect("tilt lock");
+        guard.watchers += 1;
+        if guard.watchers == 1 {
+            cvar.notify_all();
+        }
+        TiltGuard(self.control.clone())
+    }
+
+    /// Last cached tilt reading or error, so a second subscriber gets an
+    /// immediate value without waiting for the pen to move.
+    pub fn last(&self) -> Option<Value> {
+        self.control.0.lock().expect("tilt lock").last.clone()
+    }
+
+    fn publish(&self, value: Value) {
+        self.control.0.lock().expect("tilt lock").last = Some(value.clone());
+        let _ = self.events.send(value);
     }
 }
 
 impl Drop for TiltGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        let (lock, cvar) = &*self.0;
+        let mut guard = lock.lock().expect("tilt lock");
+        guard.watchers = guard.watchers.saturating_sub(1);
+        if guard.watchers == 0 {
+            guard.last = None;
+            cvar.notify_all();
+        }
     }
 }
 
 pub fn spawn() -> TiltHandle {
     let (events, _) = broadcast::channel(64);
     let handle = TiltHandle {
-        watchers: Arc::new(AtomicUsize::new(0)),
+        control: Arc::new((
+            Mutex::new(TiltControl {
+                watchers: 0,
+                last: None,
+            }),
+            Condvar::new(),
+        )),
         events,
     };
     let worker = handle.clone();
@@ -92,18 +120,30 @@ pub fn spawn() -> TiltHandle {
 }
 
 fn watched(handle: &TiltHandle) -> bool {
-    handle.watchers.load(Ordering::Relaxed) > 0
+    handle.control.0.lock().expect("tilt lock").watchers > 0
+}
+
+fn wait_retry(handle: &TiltHandle) {
+    let (lock, cvar) = &*handle.control;
+    let guard = lock.lock().expect("tilt lock");
+    let _ = cvar.wait_timeout_while(guard, RETRY, |c| c.watchers > 0);
 }
 
 fn run(handle: &TiltHandle) {
     loop {
-        if !watched(handle) {
-            std::thread::sleep(IDLE);
-            continue;
+        {
+            let (lock, cvar) = &*handle.control;
+            let guard = lock.lock().expect("tilt lock");
+            if guard.watchers == 0 {
+                drop(
+                    cvar.wait_while(guard, |c| c.watchers == 0)
+                        .expect("tilt lock"),
+                );
+            }
         }
         let Some(path) = find_stylus(Path::new("/sys/class/input")) else {
-            let _ = handle.events.send(json!({ "error": "no-device" }));
-            std::thread::sleep(RETRY);
+            handle.publish(json!({ "error": "no-device" }));
+            wait_retry(handle);
             continue;
         };
         match open(&path) {
@@ -114,9 +154,9 @@ fn run(handle: &TiltHandle) {
             }
             Err(e) => {
                 if e.kind() == io::ErrorKind::PermissionDenied {
-                    let _ = handle.events.send(json!({ "error": "no-access" }));
+                    handle.publish(json!({ "error": "no-access" }));
                 }
-                std::thread::sleep(RETRY);
+                wait_retry(handle);
             }
         }
     }
@@ -125,37 +165,7 @@ fn run(handle: &TiltHandle) {
 /// The evdev node of the iptsd virtual stylus, if it has both tilt axes.
 /// The virtual touchscreen has the same IDs, so match by name.
 fn find_stylus(root: &Path) -> Option<PathBuf> {
-    let mut nodes: Vec<_> = std::fs::read_dir(root)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-        .filter(|n| n.starts_with("event"))
-        .collect();
-    nodes.sort();
-    nodes.into_iter().find_map(|node| {
-        let dev = root.join(&node).join("device");
-        let name = std::fs::read_to_string(dev.join("name")).ok()?;
-        let abs = std::fs::read_to_string(dev.join("capabilities/abs")).ok()?;
-        (name.trim().starts_with(STYLUS_NAME) && has_tilt(&abs))
-            .then(|| Path::new("/dev/input").join(node))
-    })
-}
-
-/// The `capabilities/abs` bitmap (hex words of 64 bits, the highest first)
-/// has both tilt axes.
-fn has_tilt(bitmap: &str) -> bool {
-    let words: Vec<u64> = match bitmap
-        .split_whitespace()
-        .map(|w| u64::from_str_radix(w, 16))
-        .collect()
-    {
-        Ok(words) => words,
-        Err(_) => return false,
-    };
-    let bit = |n: u16| {
-        let (word, shift) = ((n / 64) as usize, n % 64);
-        words.len() > word && words[words.len() - 1 - word] >> shift & 1 == 1
-    };
-    bit(ABS_TILT_X) && bit(ABS_TILT_Y)
+    devices::find_stylus_in(root, "abs", &[ABS_TILT_X, ABS_TILT_Y])
 }
 
 /// Linux gives the tilt resolution in units per radian. Without one, take
@@ -194,7 +204,7 @@ fn open(path: &Path) -> io::Result<(File, [AbsInfo; 2])> {
 fn read(mut file: File, mut axes: [AbsInfo; 2], handle: &TiltHandle) -> io::Result<()> {
     let tilt = |axes: &[AbsInfo; 2]| (to_degrees(&axes[0]), to_degrees(&axes[1]));
     let send = |t: (f64, f64)| {
-        let _ = handle.events.send(json!({ "x": t.0, "y": t.1 }));
+        handle.publish(json!({ "x": t.0, "y": t.1 }));
     };
     // The values now, so a new client has a reading at once.
     let mut last = tilt(&axes);
@@ -282,6 +292,9 @@ mod tests {
 
     #[test]
     fn tilt_bits() {
+        let has_tilt = |b: &str| {
+            devices::has_capability_bit(b, ABS_TILT_X) && devices::has_capability_bit(b, ABS_TILT_Y)
+        };
         assert!(has_tilt("1000d000003")); // the iptsd stylus: X, Y, pressure, tilt X/Y
         assert!(!has_tilt("273800000000003")); // the touchscreen: no tilt
         assert!(has_tilt("0 c000000")); // two words, tilt in the low word
@@ -306,6 +319,7 @@ mod tests {
     #[test]
     fn finds_the_stylus_not_the_touchscreen() {
         let dir = std::env::temp_dir().join(format!("surfaced-tilt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         for (node, name, bits) in [
             (
                 "event29",
@@ -322,5 +336,28 @@ mod tests {
         assert_eq!(find_stylus(&dir), Some(PathBuf::from("/dev/input/event30")));
         assert_eq!(find_stylus(&dir.join("missing")), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn last_reading_is_cached_while_watched_and_cleared_when_idle() {
+        let (events, _) = broadcast::channel(8);
+        let handle = TiltHandle {
+            control: Arc::new((
+                Mutex::new(TiltControl {
+                    watchers: 0,
+                    last: None,
+                }),
+                Condvar::new(),
+            )),
+            events,
+        };
+        let g1 = handle.watch();
+        handle.publish(json!({ "x": 12.5, "y": -4.0 }));
+        assert_eq!(handle.last(), Some(json!({ "x": 12.5, "y": -4.0 })));
+        let g2 = handle.watch();
+        drop(g1);
+        assert_eq!(handle.last(), Some(json!({ "x": 12.5, "y": -4.0 })));
+        drop(g2);
+        assert_eq!(handle.last(), None);
     }
 }

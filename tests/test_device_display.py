@@ -87,7 +87,12 @@ class TestDisplayMode(unittest.TestCase):
     def test_list_and_set(self) -> None:
         monitors = json.dumps([MONITOR])
         self.assertEqual(self.run_main(["list", "eDP-1"], monitors)[1]["refresh"], 120.0)
-        self.assertEqual(self.run_main(["set", "eDP-1", "60"], monitors), (0, {"ok": True, "result": "ok"}))
+        code, set_res = self.run_main(["set", "eDP-1", "60"], monitors)
+        self.assertEqual(code, 0)
+        self.assertTrue(set_res["ok"])
+        self.assertEqual(set_res["result"], "ok")
+        self.assertEqual(set_res["refresh"], 60.0)
+        self.assertEqual(set_res["name"], "eDP-1")
         code, result = self.run_main(["set", "eDP-1", "75"], monitors)
         self.assertEqual(code, 1)
         self.assertIn("not an available mode", result["error"])
@@ -96,6 +101,42 @@ class TestDisplayMode(unittest.TestCase):
         self.assertEqual(self.run_main(["set", "eDP-1", "fast"], "[]")[0], 1)
         self.assertEqual(self.run_main(["list", "eDP-1"], "not json")[0], 1)
         self.assertIn("not found", self.run_main(["list", "HDMI-A-9"], json.dumps([MONITOR]))[1]["error"])
+
+    def test_lua_string_and_rotate_rollback(self) -> None:
+        self.assertEqual(display_mode.lua_string('a\nb\rc"d\\e\x00'), '"a\\nb\\rc\\"d\\\\e"')
+        # Non-internal display should not rewrite global tablet/touchdevice transform.
+        ext_mon = dict(MONITOR, name="DP-1")
+        calls = []
+
+        def fake_ext(*args):
+            calls.append(args)
+            return json.dumps([ext_mon]) if args[0] == "monitors" else "ok"
+
+        out = io.StringIO()
+        with mock.patch.object(display_mode, "hyprctl", side_effect=fake_ext), redirect_stdout(out):
+            code = display_mode.main(["rotate", "DP-1", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len([a for a in calls if a[0] == "eval"]), 1)
+
+        # Partial rotate failure rolls back monitor transform.
+        rb_calls = []
+
+        def fake_fail_second(*args):
+            rb_calls.append(args)
+            if args[0] == "monitors":
+                return json.dumps([MONITOR])
+            if len([a for a in rb_calls if a[0] == "eval"]) == 2:
+                raise RuntimeError("input config failed")
+            return "ok"
+
+        out = io.StringIO()
+        with mock.patch.object(display_mode, "hyprctl", side_effect=fake_fail_second), redirect_stdout(out):
+            code = display_mode.main(["rotate", "eDP-1", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("input config failed", json.loads(out.getvalue())["error"])
+        evals = [a[1] for a in rb_calls if a[0] == "eval"]
+        self.assertEqual(len(evals), 3)
+        self.assertTrue(evals[2].endswith("transform = 0 })"))
 
 
     def test_rotate_turns_the_screen_pen_and_touch(self) -> None:

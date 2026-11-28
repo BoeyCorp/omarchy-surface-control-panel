@@ -49,10 +49,10 @@ Item {
   readonly property int arcWidth: Math.max(3, Style.space(5))
   readonly property real step: layout.step
 
-  // Darker than the theme background, so the disc stands out from windows
-  // that use the same theme.
-  readonly property color discColor: Qt.darker(Color.background, 1.7)
-  readonly property color centerColor: Qt.lighter(Color.background, 1.5)
+  // Alpha-blended surfaces over Color.background so pure #000000 themes still
+  // keep distinct contrast between wallpaper, disc, and center hub.
+  readonly property color discColor: Qt.tint(Color.background, Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.06))
+  readonly property color centerColor: Qt.tint(Color.background, Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.14))
   readonly property color sectorColor: Util.alpha(Color.popups.text, 0.08)
 
   onMenuOpenChanged: {
@@ -112,7 +112,7 @@ Item {
 
         Behavior on rotation {
           enabled: root.shown
-          RotationAnimation { duration: 140; easing.type: Easing.OutCubic; direction: RotationAnimation.Shortest }
+          RotationAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic; direction: RotationAnimation.Shortest }
         }
 
         Shape {
