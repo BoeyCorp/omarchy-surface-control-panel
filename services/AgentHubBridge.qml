@@ -15,13 +15,13 @@ Item {
   property int claudeQuotaLeft: 100
   property int antigravityQuotaLeft: 100
 
-  // Full Overview tab properties
+  // Full Overview tab properties (double for cumulative token counters to avoid 32-bit int overflow)
   property int todayPrompts: 0
   property int todaySteps: 0
-  property int todayTotalTokens: 0
+  property double todayTotalTokens: 0
   property int totalPrompts: 0
   property real todayCacheHitRate: 0
-  property int todayCacheReadTokens: 0
+  property double todayCacheReadTokens: 0
   property var todayTokensByAgent: ({ claude: 0, antigravity: 0, codex: 0 })
   property var activeAgentCounts: ({ claude: 0, antigravity: 0, codex: 0 })
   property var activeSessions: []

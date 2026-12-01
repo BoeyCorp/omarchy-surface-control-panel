@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.agent_hub_status import (build_status, classify_process, format_reset_time, provider_overview,
-                                      running_agents)
+                                      read_cache, running_agents)
 from scripts.accessory_models import device_ids, parse_modalias
 from scripts.backlight_watch import read_percent
 
@@ -24,7 +24,10 @@ class TestAgentHubStatus(unittest.TestCase):
         self.assertEqual(classify_process(["/usr/bin/claude"]), "Claude")
         self.assertEqual(classify_process(["node", "cli.js", "claude --resume", "abc"]), "Claude")
         self.assertEqual(classify_process(["/opt/antigravity/antigravity"]), "Antigravity")
+        self.assertEqual(classify_process(["/home/user/.local/bin/agy"]), "Antigravity")
+        self.assertEqual(classify_process(["/home/user/.local/bin/agy", "acp", "--gemini-dir", "/tmp"]), "")
         self.assertEqual(classify_process(["codex", "exec"]), "Codex")
+        self.assertEqual(classify_process(["codex", "-s", "read-only", "app-server"]), "")
         # A Python helper that mentions codex is not the Codex agent.
         self.assertEqual(classify_process(["/usr/bin/python3", "codex_scanner.py"]), "")
         self.assertEqual(classify_process([""]), "")
@@ -43,6 +46,7 @@ class TestAgentHubStatus(unittest.TestCase):
     def test_format_reset_time(self) -> None:
         self.assertEqual(format_reset_time(""), "")
         self.assertEqual(format_reset_time("not a date", NOW), "")
+        self.assertEqual(format_reset_time("1970-01-01T00:00:00Z", NOW), "")
         self.assertTrue(format_reset_time("2026-10-20T03:00:00Z", NOW).startswith("Resets now - "))
         self.assertTrue(format_reset_time("2026-10-20T04:30:00Z", NOW).startswith("Resets in 30m - "))
         self.assertTrue(format_reset_time("2026-10-20T07:20:00Z", NOW).startswith("Resets in 3h 20m - "))
@@ -185,6 +189,33 @@ class TestAgentHubProviders(unittest.TestCase):
         codex = provider_overview(cache, "codex", "Codex", {}, NOW)
         self.assertEqual((codex["model"], codex["state"]), ("GPT-6 Luna", "ok"))
         self.assertEqual(provider_overview({"providers": None}, "claude", "Claude", {}, NOW)["model"], "Claude")
+
+    def test_read_cache_discovers_newest_masked_cache_and_xdg_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "agent-hub"
+            cache_dir.mkdir()
+            legacy = cache_dir / "hub_scanner_cache.json"
+            legacy.write_text('{"todayPrompts": 1}', encoding="utf-8")
+            os.utime(legacy, (1000, 1000))
+
+            masked_old = cache_dir / "hub_scanner_cache_c1a0x1.json"
+            masked_old.write_text('{"todayPrompts": 2}', encoding="utf-8")
+            os.utime(masked_old, (2000, 2000))
+
+            masked_new = cache_dir / "hub_scanner_cache_c1a1x1.json"
+            masked_new.write_text('{"todayPrompts": 3}', encoding="utf-8")
+            os.utime(masked_new, (3000, 3000))
+
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+                self.assertEqual(read_cache()["todayPrompts"], 3)
+
+            # Corrupt newest cache falls back to the next valid cache file.
+            masked_new.write_text("{corrupt", encoding="utf-8")
+            os.utime(masked_new, (4000, 4000))
+            self.assertEqual(read_cache(cache_dir)["todayPrompts"], 2)
+
+            # Explicit file path is read directly.
+            self.assertEqual(read_cache(legacy)["todayPrompts"], 1)
 
 if __name__ == "__main__":
     unittest.main()

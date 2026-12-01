@@ -2,8 +2,9 @@
 """Agent Hub overview for the Surface Control Panel.
 
 Reads the cache that the boeycorp.agent-hub plugin keeps current
-(~/.cache/agent-hub/hub_scanner_cache.json), adds the AI agents that are
-running now (from /proc), and prints one JSON object for AgentHubBridge.qml.
+(${XDG_CACHE_HOME:-~/.cache}/agent-hub/hub_scanner_cache_*.json, with fallback
+to legacy hub_scanner_cache.json), adds the AI agents that are running now
+(from /proc), and prints one JSON object for AgentHubBridge.qml.
 """
 
 from __future__ import annotations
@@ -19,6 +20,11 @@ from typing import Any
 HUB_CACHE = Path.home() / ".cache" / "agent-hub" / "hub_scanner_cache.json"
 PROVIDERS = [("claude", "Claude"), ("antigravity", "Gemini"), ("codex", "Codex")]
 AGENT_ORDER = ["Claude", "Antigravity", "Codex"]
+
+
+def default_cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return Path(base) / "agent-hub"
 
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -59,12 +65,22 @@ def classify_process(argv: list[str]) -> str:
     prog = os.path.basename(args[0])
     if prog in ("claude", "claude-code"):
         return "Claude"
+    if prog in ("agy", "antigravity-cli"):
+        # `agy acp` is a long-lived T3 Code daemon that stays alive when idle;
+        # active ACP conversations are tracked accurately by agent-hub's cache.
+        if len(args) > 1 and args[1] == "acp":
+            return ""
+        return "Antigravity"
     if (
         prog in ("antigravity", "antigravity-acp", "agy_acp_server.real.par", "localharness_external")
         or _path_has_segment(args[0], "antigravity-acp")
     ):
         return "Antigravity"
     if prog == "codex":
+        # `codex ... app-server` is used both by T3 Code and agent-hub's own
+        # quota probe; active sessions come from agent-hub's cache.
+        if "app-server" in args[1:]:
+            return ""
         return "Codex"
 
     if prog in _JS_RUNTIMES:
@@ -79,11 +95,15 @@ def classify_process(argv: list[str]) -> str:
         ):
             return "Claude"
         if (
-            script_base in ("antigravity", "antigravity-acp", "antigravity.js")
+            script_base in ("agy", "antigravity", "antigravity-cli", "antigravity-acp", "antigravity.js")
             or _path_has_segment(script, "antigravity-acp")
         ):
+            if script_base == "agy" and "acp" in args[1:]:
+                return ""
             return "Antigravity"
         if script_base in ("codex", "codex.js") or _path_has_segment(script, "codex"):
+            if "app-server" in args[1:]:
+                return ""
             return "Codex"
     return ""
 
@@ -125,6 +145,8 @@ def format_reset_time(iso_str: Any, now: dt.datetime | None = None) -> str:
         return ""
     if target.tzinfo is None:
         target = target.replace(tzinfo=dt.timezone.utc)
+    if target.timestamp() <= 0:
+        return ""
     now = now or dt.datetime.now(dt.timezone.utc)
     local = target.astimezone()
     exact = _format_12h(local)
@@ -368,12 +390,43 @@ def build_status(cache: dict[str, Any], running: set[str], now: dt.datetime | No
     }
 
 
-def read_cache(path: Path = HUB_CACHE) -> dict[str, Any]:
+def _cache_candidates(cache_dir: Path) -> list[Path]:
+    """Return agent-hub cache files in ``cache_dir``, newest first."""
+    found: list[tuple[float, Path]] = []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+        candidates = list(cache_dir.glob("hub_scanner_cache_*.json"))
+    except OSError:
+        candidates = []
+    legacy = cache_dir / "hub_scanner_cache.json"
+    if legacy.exists():
+        candidates.append(legacy)
+    for cand in candidates:
+        try:
+            st = cand.stat()
+        except OSError:
+            continue
+        found.append((st.st_mtime, cand))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [cand for _, cand in found]
+
+
+def read_cache(path: Path | None = None) -> dict[str, Any]:
+    """Read the newest valid agent-hub scanner cache JSON."""
+    if path is None:
+        candidates = _cache_candidates(default_cache_dir())
+    elif path.is_dir():
+        candidates = _cache_candidates(path)
+    else:
+        candidates = [path]
+
+    for cand in candidates:
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def main() -> int:
