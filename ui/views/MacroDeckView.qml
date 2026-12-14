@@ -7,6 +7,8 @@ import "../../model/DeckModel.js" as DeckModel
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var deckData: ({})
   property var systemService: null
   property var calendarService: null
@@ -101,7 +103,7 @@ Item {
               Text {
                 id: catLabel
                 anchors.centerIn: parent
-                text: modelData.label
+                text: modelData.id === "all" ? strings.t("deck.allShortcuts") : modelData.label
                 textFormat: Text.PlainText
                 color: Color.foreground
                 font.family: Style.font.family
@@ -130,7 +132,7 @@ Item {
         Text {
           id: editText
           anchors.centerIn: parent
-          text: root.editing ? "Done" : "\u270e Edit"
+          text: root.editing ? strings.t("deck.done") : strings.t("deck.edit")
           textFormat: Text.PlainText
           color: root.editing ? Color.accent : Color.foreground
           font.family: Style.font.family
@@ -148,7 +150,7 @@ Item {
       Layout.fillHeight: true
       horizontalAlignment: Text.AlignHCenter
       verticalAlignment: Text.AlignVCenter
-      text: "No shortcuts in this category.\nTap \u201c\u270e Edit\u201d to add one."
+      text: strings.t("deck.noShortcutsInThisCategory")
       textFormat: Text.PlainText
       color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.6)
       font.family: Style.font.family

@@ -8,6 +8,8 @@ import "../../model/DeckModel.js" as DeckModel
 Rectangle {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var categories: []
   // The tile being edited (a raw deck.json tile), or null for a new tile.
   property var tile: null
@@ -49,11 +51,11 @@ Rectangle {
 
   function save() {
     var label = labelField.text.trim()
-    if (label === "") { error = "Give the tile a label."; return }
+    if (label === "") { error = strings.t("tile.error.label"); return }
     var argv = DeckModel.parseCommand(commandField.text)
-    if (argv === null) { error = "The command has an open quote."; return }
+    if (argv === null) { error = strings.t("tile.error.quote"); return }
     argv = argv.filter(function(a) { return a !== "" })
-    if (argv.length === 0 && !hasAction) { error = "Type the command that the tile runs."; return }
+    if (argv.length === 0 && !hasAction) { error = strings.t("tile.error.command"); return }
     var out = {
       label: label,
       badge: badgeField.text.trim() || "ACT",
@@ -194,7 +196,7 @@ Rectangle {
         spacing: Style.space(12)
 
         Text {
-          text: root.isNew ? "New tile" : "Edit tile"
+          text: root.isNew ? strings.t("tile.newTile") : strings.t("tile.editTile")
           textFormat: Text.PlainText
           color: root.fg
           font.family: Style.font.family
@@ -202,18 +204,18 @@ Rectangle {
           font.bold: true
         }
 
-        Field { id: labelField; label: "Label"; placeholder: "Code & Primary"; maximumLength: 120 }
+        Field { id: labelField; label: strings.t("tile.label"); placeholder: strings.t("tile.labelPlaceholder"); maximumLength: 120 }
         RowLayout {
           Layout.fillWidth: true
           spacing: Style.space(12)
-          Field { id: badgeField; label: "Badge (top left)"; placeholder: "WS 1"; maximumLength: 32 }
-          Field { id: stateField; label: "Subtitle (top right)"; placeholder: "Ultrawide"; maximumLength: 48 }
+          Field { id: badgeField; label: strings.t("tile.badgeTopLeft"); placeholder: strings.t("tile.badgePlaceholder"); maximumLength: 32 }
+          Field { id: stateField; label: strings.t("tile.subtitleTopRight"); placeholder: strings.t("tile.subtitlePlaceholder"); maximumLength: 48 }
         }
         Field {
           id: commandField
           label: root.hasAction
-            ? "Command (empty keeps the built-in action “" + root.tile.action + "”)"
-            : "Command (runs with no shell; use \"quotes\" for spaces)"
+            ? strings.t("tile.commandEmptyKeepsTheBuilt").arg(root.tile.action)
+            : strings.t("tile.commandRunsWithNoShell")
           placeholder: root.hasAction ? "" : "omarchy-launch-browser"
           mono: true
           maximumLength: 512
@@ -221,18 +223,18 @@ Rectangle {
 
         ChoiceChips {
           Layout.fillWidth: true
-          label: "Category"
-          options: root.categories.map(function(c) { return { value: String(c.id), label: c.id === "all" ? "None" : String(c.label) } })
+          label: strings.t("tile.category")
+          options: root.categories.map(function(c) { return { value: String(c.id), label: c.id === "all" ? strings.t("tile.none") : String(c.label) } })
           value: root.category
           onChosen: function(v) { root.category = v }
         }
         ChoiceChips {
           Layout.fillWidth: true
-          label: "Colour"
+          label: strings.t("tile.colour")
           options: [
-            { value: "accent", label: "Accent" }, { value: "green", label: "Green" },
-            { value: "amber", label: "Amber" }, { value: "teal", label: "Teal" },
-            { value: "purple", label: "Purple" }, { value: "urgent", label: "Red" }
+            { value: "accent", label: strings.t("tile.accent") }, { value: "green", label: strings.t("tile.green") },
+            { value: "amber", label: strings.t("tile.amber") }, { value: "teal", label: strings.t("tile.teal") },
+            { value: "purple", label: strings.t("tile.purple") }, { value: "urgent", label: strings.t("tile.red") }
           ]
           value: root.accent
           onChosen: function(v) { root.accent = v }
@@ -271,8 +273,8 @@ Rectangle {
             Layout.preferredHeight: Style.space(44)
             Layout.preferredWidth: implicitWidth
             radius: Style.space(8)
-            idleText: "Delete"
-            armedText: "Delete?"
+            idleText: strings.t("common.delete")
+            armedText: strings.t("common.deleteConfirm")
             idleTint: Color.urgent
             armedTint: Color.urgent
             horizontalPadding: Style.space(28)
@@ -283,8 +285,8 @@ Rectangle {
             onConfirmed: { root.deleted(root.tile.id); root.close() }
           }
           Item { Layout.fillWidth: true }
-          SheetButton { text: "Cancel"; onClicked: root.close() }
-          SheetButton { text: "Save"; tint: Color.accent; primary: true; onClicked: root.save() }
+          SheetButton { text: strings.t("common.cancel"); onClicked: root.close() }
+          SheetButton { text: strings.t("common.save"); tint: Color.accent; primary: true; onClicked: root.save() }
         }
       }
     }

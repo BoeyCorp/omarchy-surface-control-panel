@@ -26,6 +26,8 @@ BarWidget {
     }
   }
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
+
   onSettingsChanged: pushSettings()
   onPanelServiceChanged: pushSettings()
   Component.onCompleted: pushSettings()
@@ -49,7 +51,7 @@ BarWidget {
         }
       }
       // The Surface accessory status, as the old boeycorp.surface icon showed.
-      tooltipText: "Launch Surface Control Panel"
+      tooltipText: strings.t("bar.tooltip")
         + (root.panelService && root.panelService.surfaceService
            ? "\n" + root.escapeTooltipText(root.panelService.surfaceService.statusText) : "")
 

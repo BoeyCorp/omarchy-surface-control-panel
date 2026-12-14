@@ -8,6 +8,17 @@ import "../components"
 Item {
   id: root
 
+  // The media status from SystemActionService (Playing, Paused, Stopped) in
+  // the panel language. An empty status means no player: Idle.
+  function mediaStatusText(status) {
+    if (status === "Playing") return strings.t("home.media.playing")
+    if (status === "Paused") return strings.t("home.media.paused")
+    if (status === "Stopped") return strings.t("home.media.stopped")
+    return status ? status : strings.t("home.media.idle")
+  }
+
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var calendarService: null
   property var systemService: null
   property var surfaceService: null
@@ -79,7 +90,7 @@ Item {
 
           Text {
             Layout.fillWidth: true
-            text: "MICROSOFT 365 AGENDA"
+            text: strings.t("home.microsoft365Agenda")
             textFormat: Text.PlainText
             color: Color.accent
             font.family: Style.font.family
@@ -119,7 +130,7 @@ Item {
             Text {
               anchors.centerIn: parent
               visible: parent.count === 0
-              text: "No upcoming events."
+              text: strings.t("home.noUpcomingEvents")
               textFormat: Text.PlainText
               horizontalAlignment: Text.AlignHCenter
               color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
@@ -152,7 +163,7 @@ Item {
           RowLayout {
             Layout.fillWidth: true
             Text {
-              text: "QUICK ACTIONS & SYSTEM CONTROLS"
+              text: strings.t("home.quickActionsSystemControls")
               textFormat: Text.PlainText
               color: Color.accent
               font.family: Style.font.family
@@ -161,7 +172,7 @@ Item {
             }
             Item { Layout.fillWidth: true }
             Text {
-              text: "Touch-First Matrix"
+              text: strings.t("home.touchFirstMatrix")
               textFormat: Text.PlainText
               color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
               font.family: Style.font.family
@@ -185,8 +196,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "SPKR"
-              stateText: (root.systemService && root.systemService.audioMuted) ? "MUTED" : "LIVE"
-              label: "Audio Mute"
+              stateText: (root.systemService && root.systemService.audioMuted) ? strings.t("home.state.muted") : strings.t("home.state.live")
+              label: strings.t("home.audioMute")
               accentRole: "purple"
               active: root.systemService ? root.systemService.audioMuted : false
               onTapped: if (root.systemService) root.systemService.toggleAudioMute()
@@ -195,8 +206,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "MIC"
-              stateText: (root.systemService && root.systemService.micMuted) ? "MUTED" : "LIVE"
-              label: "Mic Mute"
+              stateText: (root.systemService && root.systemService.micMuted) ? strings.t("home.state.muted") : strings.t("home.state.live")
+              label: strings.t("home.micMute")
               accentRole: "purple"
               active: root.systemService ? root.systemService.micMuted : false
               onTapped: if (root.systemService) root.systemService.toggleMicMute()
@@ -205,8 +216,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "AUDIO"
-              stateText: "Switch"
-              label: "Change Output"
+              stateText: strings.t("home.state.switch")
+              label: strings.t("home.changeOutput")
               accentRole: "purple"
               onTapped: if (root.systemService) root.systemService.switchAudioOutput()
             }
@@ -216,8 +227,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "WARM"
-              stateText: (root.systemService && root.systemService.nightlightActive) ? "ON" : "Off"
-              label: "Nightlight"
+              stateText: (root.systemService && root.systemService.nightlightActive) ? strings.t("home.state.on") : strings.t("home.state.off")
+              label: strings.t("home.nightlight")
               accentRole: "amber"
               active: root.systemService ? root.systemService.nightlightActive : false
               onTapped: if (root.systemService) root.systemService.toggleNightlight()
@@ -226,8 +237,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "IDLE"
-              stateText: (root.systemService && root.systemService.caffeineActive) ? "Awake" : "Normal"
-              label: "Caffeine"
+              stateText: (root.systemService && root.systemService.caffeineActive) ? strings.t("home.state.awake") : strings.t("home.state.normal")
+              label: strings.t("home.caffeine")
               accentRole: "amber"
               active: root.systemService ? root.systemService.caffeineActive : false
               onTapped: if (root.systemService) root.systemService.toggleCaffeine()
@@ -236,8 +247,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "THEME"
-              stateText: "Picker"
-              label: "Theme"
+              stateText: strings.t("home.state.picker")
+              label: strings.t("home.theme")
               accentRole: "amber"
               onTapped: if (root.systemService) root.systemService.openThemePicker()
             }
@@ -247,8 +258,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "WIFI"
-              stateText: "Panel"
-              label: "Wi-Fi"
+              stateText: strings.t("home.state.panel")
+              label: strings.t("home.wiFi")
               accentRole: "green"
               onTapped: if (root.systemService) root.systemService.openWifiPanel()
             }
@@ -256,7 +267,7 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "VPN"
-              stateText: (root.systemService && root.systemService.tailscaleConnected) ? "ON" : "Panel"
+              stateText: (root.systemService && root.systemService.tailscaleConnected) ? strings.t("home.state.on") : strings.t("home.state.panel")
               label: "Tailscale"
               accentRole: "green"
               active: root.systemService ? root.systemService.tailscaleConnected : false
@@ -266,7 +277,7 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "BT"
-              stateText: (root.systemService && root.systemService.bluetoothPowered) ? "ON" : "Off"
+              stateText: (root.systemService && root.systemService.bluetoothPowered) ? strings.t("home.state.on") : strings.t("home.state.off")
               label: "Bluetooth"
               accentRole: "green"
               active: root.systemService ? root.systemService.bluetoothPowered : false
@@ -278,8 +289,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "SNAP"
-              stateText: "Capture"
-              label: "Screenshot"
+              stateText: strings.t("home.state.capture")
+              label: strings.t("surface.action.screenshot")
               accentRole: "teal"
               onTapped: if (root.systemService) root.systemService.runCommand(["/usr/share/omarchy/bin/omarchy-capture-region"])
             }
@@ -287,8 +298,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "REC"
-              stateText: (root.systemService && root.systemService.screenRecording) ? "REC" : "Region"
-              label: "Screen Record"
+              stateText: (root.systemService && root.systemService.screenRecording) ? strings.t("home.state.rec") : strings.t("home.state.region")
+              label: strings.t("home.screenRecord")
               accentRole: "teal"
               active: root.systemService ? root.systemService.screenRecording : false
               onTapped: if (root.systemService) root.systemService.toggleScreenRecording()
@@ -297,8 +308,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "CLIP"
-              stateText: "History"
-              label: "Clipboard"
+              stateText: strings.t("home.state.history")
+              label: strings.t("home.clipboard")
               accentRole: "teal"
               onTapped: if (root.systemService) root.systemService.openClipboardHistory()
             }
@@ -308,8 +319,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "PWR"
-              stateText: "Profile"
-              label: "Power Mode"
+              stateText: strings.t("home.state.profile")
+              label: strings.t("home.powerMode")
               accentRole: "urgent"
               onTapped: if (root.systemService) root.systemService.openPowerProfiles()
             }
@@ -318,7 +329,7 @@ Item {
               Layout.fillHeight: true
               badge: "MENU"
               stateText: "Omarchy"
-              label: "System Menu"
+              label: strings.t("home.systemMenu")
               accentRole: "urgent"
               onTapped: if (root.systemService) root.systemService.openOmarchyMenu()
             }
@@ -326,8 +337,8 @@ Item {
               Layout.fillWidth: true
               Layout.fillHeight: true
               badge: "LOCK"
-              stateText: "Session"
-              label: "Lock Screen"
+              stateText: strings.t("home.state.session")
+              label: strings.t("home.lockScreen")
               accentRole: "urgent"
               onTapped: if (root.systemService) root.systemService.lockSession()
             }
@@ -336,7 +347,7 @@ Item {
           TouchSlider {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.round(Style.space(44) * 0.8)
-            label: (root.systemService && root.systemService.audioMuted) ? "Audio Output (MUTED)" : "Master Volume (PipeWire)"
+            label: (root.systemService && root.systemService.audioMuted) ? strings.t("home.audioOutputMuted") : strings.t("home.masterVolumePipewire")
             value: root.systemService ? root.systemService.volumePercent : 65
             valueText: (root.systemService ? root.systemService.volumePercent : 65) + "%"
             accentRole: "accent"
@@ -348,7 +359,7 @@ Item {
           TouchSlider {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.round(Style.space(44) * 0.8)
-            label: "Surface eDP-1 Backlight"
+            label: strings.t("home.surfaceEdp1Backlight")
             value: root.systemService ? root.systemService.brightnessPercent : 80
             lowestValue: 5
             valueText: (root.systemService ? root.systemService.brightnessPercent : 80) + "%"
@@ -381,7 +392,7 @@ Item {
                 spacing: Style.space(6)
 
                 Text {
-                  text: "NOW PLAYING"
+                  text: strings.t("home.nowPlaying")
                   textFormat: Text.PlainText
                   color: Color.accent
                   font.family: Style.font.family
@@ -407,8 +418,8 @@ Item {
                       var player = (root.systemService && root.systemService.mediaPlayer && root.systemService.mediaPlayer.length > 0)
                         ? root.systemService.mediaPlayer : "cliamp"
                       var status = (root.systemService && root.systemService.mediaStatus && root.systemService.mediaStatus.length > 0)
-                        ? root.systemService.mediaStatus : "Idle"
-                      return player + " • " + status
+                        ? root.systemService.mediaStatus : ""
+                      return strings.t("home.playerStatus").arg(player).arg(root.mediaStatusText(status))
                     }
                     textFormat: Text.PlainText
                     color: Color.accent
@@ -422,7 +433,7 @@ Item {
               // Track Title
               Text {
                 Layout.fillWidth: true
-                text: root.systemService ? (root.systemService.mediaTitle || "No active media") : "No active media"
+                text: root.systemService ? (root.systemService.mediaTitle || strings.t("home.noActiveMedia")) : strings.t("home.noActiveMedia")
                 textFormat: Text.PlainText
                 color: Color.foreground
                 font.family: Style.font.family
@@ -435,7 +446,10 @@ Item {
               Text {
                 visible: Boolean(root.systemService && root.systemService.mediaArtist && root.systemService.mediaArtist.length > 0)
                 Layout.fillWidth: true
-                text: root.systemService ? (root.systemService.mediaArtist || "") : ""
+                // The service shows "Idle" as the artist when no player runs.
+                text: !root.systemService ? ""
+                  : root.systemService.mediaArtist === "Idle" ? root.mediaStatusText("")
+                  : (root.systemService.mediaArtist || "")
                 textFormat: Text.PlainText
                 color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
                 font.family: Style.font.family
@@ -505,9 +519,9 @@ Item {
 
                 Repeater {
                   model: [
-                    { label: "|◁ Prev", act: "prev" },
-                    { label: (root.systemService && root.systemService.mediaStatus === "Playing") ? "|| Pause" : "▶ Play", act: "toggle" },
-                    { label: "Next ▷|", act: "next" }
+                    { label: strings.t("home.prev"), act: "prev" },
+                    { label: (root.systemService && root.systemService.mediaStatus === "Playing") ? strings.t("home.pause") : strings.t("home.play"), act: "toggle" },
+                    { label: strings.t("home.next"), act: "next" }
                   ]
                   delegate: Rectangle {
                     Layout.fillWidth: true
@@ -570,7 +584,7 @@ Item {
             spacing: Style.space(6)
 
             Text {
-              text: "AGENT HUB OVERVIEW"
+              text: strings.t("home.agentHubOverview")
               textFormat: Text.PlainText
               color: Color.accent
               font.family: Style.font.family
@@ -626,7 +640,7 @@ Item {
               Text {
                 id: openHubText
                 anchors.centerIn: parent
-                text: "Open Hub ▸"
+                text: strings.t("home.openHub")
                 textFormat: Text.PlainText
                 color: Color.accent
                 font.family: Style.font.family
@@ -785,13 +799,12 @@ Item {
                       elide: Text.ElideRight
                       text: {
                         var act = providerCard.overview.activeCount || 0
-                        if (providerCard.modelData.id === "claude") {
-                          return act > 0 ? ("Active (" + act + " session" + (act > 1 ? "s" : "") + " running) • Anthropic Claude Code") : "Anthropic Claude Code CLI"
-                        } else if (providerCard.modelData.id === "antigravity") {
-                          return act > 0 ? ("Active (" + act + " session" + (act > 1 ? "s" : "") + " running) • Google Antigravity") : "Google Antigravity Agentic Assistant"
-                        } else {
-                          return act > 0 ? ("Active (" + act + " session" + (act > 1 ? "s" : "") + " running) • OpenAI Codex") : "OpenAI Codex CLI"
-                        }
+                        var id = providerCard.modelData.id
+                        var product = id === "claude" ? "Anthropic Claude Code"
+                          : id === "antigravity" ? "Google Antigravity" : "OpenAI Codex"
+                        if (act > 0) return strings.tn("home.agentActive", act).arg(I18n.formatNumber(act)).arg(product)
+                        return id === "claude" ? "Anthropic Claude Code CLI"
+                          : id === "antigravity" ? strings.t("home.antigravityIdle") : "OpenAI Codex CLI"
                       }
                     }
 
@@ -826,7 +839,7 @@ Item {
 
                       Text {
                         visible: providerCard.quotaGroups.length > 0
-                        text: "Quota Limits & Reset Forecasting"
+                        text: strings.t("home.quotaLimitsResetForecasting")
                         textFormat: Text.PlainText
                         color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
                         font.family: Style.font.family
@@ -836,7 +849,7 @@ Item {
 
                       Text {
                         visible: providerCard.quotaGroups.length === 0 && (!providerCard.overview.state || providerCard.overview.state === "ok")
-                        text: "No active quota limits configured"
+                        text: strings.t("home.noActiveQuotaLimitsConfigured")
                         textFormat: Text.PlainText
                         color: Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.72)
                         font.family: Style.font.family
@@ -875,7 +888,7 @@ Item {
                                 spacing: Style.space(4)
 
                                 Text {
-                                  text: bucketCol.modelData.label || bucketCol.modelData.name || "Limit"
+                                  text: bucketCol.modelData.label || bucketCol.modelData.name || strings.t("home.limit")
                                   textFormat: Text.PlainText
                                   color: Color.foreground
                                   font.family: Style.font.family

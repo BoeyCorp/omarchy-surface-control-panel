@@ -179,7 +179,8 @@ Item {
   property bool screenRecording: false
   readonly property string stayAwakeStateDir: Quickshell.env("HOME") + "/.local/state/omarchy/indicators"
 
-  property string mediaTitle: "No active media"
+  // Empty when no player runs. The view then shows its own placeholder.
+  property string mediaTitle: ""
   property string mediaArtist: "Idle"
   property string mediaStatus: "Stopped"
   property string mediaPlayer: ""
@@ -489,7 +490,7 @@ Item {
     }
     root.mediaPlayer = "cliamp"
     root.mediaStatus = st === "playing" ? "Playing" : "Paused"
-    root.mediaTitle = title || "No active media"
+    root.mediaTitle = title || ""
     root.mediaArtist = artist || "cliamp"
     root.mediaPositionSec = Math.max(0, Math.round(Number(snap.position) || 0))
     root.mediaDurationSec = Math.max(0, Math.round(Number(snap.duration) || 0))
@@ -501,14 +502,14 @@ Item {
     if (active) {
       root.mediaPlayer = active.identity || active.desktopEntry || "mpris"
       root.mediaStatus = active.isPlaying ? "Playing" : "Paused"
-      root.mediaTitle = active.trackTitle || "No active media"
+      root.mediaTitle = active.trackTitle || ""
       root.mediaArtist = active.trackArtist || "MPRIS"
       root.mediaPositionSec = Math.max(0, Math.round(Number(active.position) || 0))
       root.mediaDurationSec = Math.max(0, Math.round(Number(active.length) || 0))
     } else {
       root.mediaPlayer = ""
       root.mediaStatus = "Stopped"
-      root.mediaTitle = "No active media"
+      root.mediaTitle = ""
       root.mediaArtist = "Idle"
       root.mediaPositionSec = 0
       root.mediaDurationSec = 0

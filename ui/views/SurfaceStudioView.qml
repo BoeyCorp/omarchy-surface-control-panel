@@ -11,6 +11,8 @@ import "../../model/SurfaceModel.js" as Model
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var surfaceService: null
   readonly property var svc: surfaceService
   readonly property var daemon: svc ? svc.daemon : null
@@ -176,7 +178,7 @@ Item {
 
   readonly property var deviceData: svc && svc.deviceInfo ? svc.deviceInfo.device : null
   readonly property var batteryData: svc && svc.deviceInfo ? svc.deviceInfo.battery : null
-  readonly property var batteryHealth: batteryData ? Model.batteryHealth(batteryData.full, batteryData.design) : Model.batteryHealth(0, 0)
+  readonly property var batteryHealth: batteryData ? Model.batteryHealth(batteryData.full, batteryData.design, strings.t) : Model.batteryHealth(0, 0, strings.t)
 
   ColumnLayout {
     anchors.fill: parent
@@ -201,11 +203,11 @@ Item {
 
           Repeater {
             model: [
-              { id: "device", label: "Device" },
-              { id: "pen", label: "Pen" },
-              { id: "dial", label: "Dial" },
-              { id: "touch", label: "Touch" },
-              { id: "scratchpad", label: "Scratchpad" }
+              { id: "device", label: strings.t("studio.device") },
+              { id: "pen", label: strings.t("header.pen") },
+              { id: "dial", label: strings.t("header.dial") },
+              { id: "touch", label: strings.t("studio.touch") },
+              { id: "scratchpad", label: strings.t("studio.scratchpad") }
             ]
             delegate: Rectangle {
               readonly property bool current: root.page === modelData.id
@@ -234,7 +236,7 @@ Item {
 
       Text {
         visible: !root.narrow
-        text: root.svc && root.daemon ? Model.heroMeta(root.daemon.ready, root.svc.pen, root.svc.dial) : ""
+        text: root.svc && root.daemon ? Model.heroMeta(root.daemon.ready, root.svc.pen, root.svc.dial, strings.t) : ""
         textFormat: Text.PlainText
         color: root.dim
         font.family: Style.font.family
@@ -277,12 +279,12 @@ Item {
           Layout.fillWidth: true
           visible: problemBanner.notConnected
           Message {
-            text: root.svc ? Model.daemonProblem(root.svc.daemonInstalled) : ""
+            text: root.svc ? Model.daemonProblem(root.svc.daemonInstalled, strings.t) : ""
             color: root.urgent
           }
           ActionButton {
             primary: true
-            text: root.svc && root.svc.daemonInstalled ? "Start surfaced" : "Install omarchy-surface"
+            text: root.svc && root.svc.daemonInstalled ? strings.t("studio.startSurfaced") : strings.t("studio.installOmarchySurface")
             onClicked: root.svc.fixDaemon()
           }
         }
@@ -304,10 +306,10 @@ Item {
           Layout.fillWidth: true
           visible: problemBanner.hookMissing
           Message {
-            text: "Hyprland does not load surface.lua yet, so the Pen and Touch settings have no effect."
+            text: strings.t("studio.hyprlandDoesNotLoadSurface")
             color: root.urgent
           }
-          ActionButton { primary: true; text: "Add the hook"; onClicked: root.svc.applyHook() }
+          ActionButton { primary: true; text: strings.t("studio.addTheHook"); onClicked: root.svc.applyHook() }
         }
       }
     }
@@ -324,18 +326,18 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: root.svc ? String(root.svc.pen.name).toUpperCase() : "SURFACE PEN"
-          trailing: root.svc ? Model.stateText(root.svc.pen) : ""
+          title: root.svc ? String(root.svc.pen.name).toUpperCase() : strings.t("studio.surfacePen")
+          trailing: root.svc ? Model.stateText(root.svc.pen, strings.t) : ""
           Message {
-            text: "Pair the pen in the Bluetooth settings. To start pairing mode on a Surface Pen, hold the top button for 5 to 7 seconds."
+            text: strings.t("studio.pairThePenInThe")
           }
         }
 
         StudioCard {
           Layout.fillWidth: true
-          title: "TOP BUTTON"
+          title: strings.t("studio.topButton")
           Repeater {
-            model: Model.buttons()
+            model: Model.buttons(strings.t)
             delegate: ColumnLayout {
               id: gesture
               readonly property string choice: root.configReady && root.svc
@@ -346,14 +348,14 @@ Item {
                 Layout.fillWidth: true
                 label: modelData.label
                 enabled: root.configReady
-                options: Model.buttonChoices()
+                options: Model.buttonChoices(strings.t)
                 value: gesture.choice
                 onChosen: function(v) { root.svc.setButtonChoice(modelData.key, v) }
               }
               CommandField {
                 visible: gesture.choice === "command"
                 text: root.configReady ? Model.buttonCommand(root.config, modelData.key) : ""
-                placeholder: "Command, for example: rnote"
+                placeholder: strings.t("studio.commandForExampleRnote")
                 onSubmitted: function(t) { root.svc.setButtonCommand(modelData.key, t) }
                 onFocusReleased: root.focusRestoreRequested()
               }
@@ -366,19 +368,19 @@ Item {
           id: sideButtonCard
           readonly property bool supported: root.configReady && root.config.pen.side_button !== undefined
           Layout.fillWidth: true
-          title: "SIDE BUTTON"
+          title: strings.t("studio.sideButton")
           ChoiceChips {
             Layout.fillWidth: true
-            label: "Press the side button while the pen hovers"
+            label: strings.t("studio.pressTheSideButtonWhile")
             enabled: sideButtonCard.supported
-            options: [{ value: "right-click", label: "Right click" }, { value: "none", label: "Nothing" }]
+            options: [{ value: "right-click", label: strings.t("studio.rightClick") }, { value: "none", label: strings.t("studio.nothing") }]
             value: sideButtonCard.supported ? String(root.config.pen.side_button) : "none"
             onChosen: function(v) { root.svc.setPen("side_button", v) }
           }
           Message {
             text: sideButtonCard.supported
-              ? "Right click works in every app. Apps that read pen buttons (GTK apps) can also get the pen's own button event."
-              : "Update surfaced to use the side button as a right click."
+              ? strings.t("studio.rightClickWorksInEvery")
+              : strings.t("studio.updateSurfacedToUseThe")
           }
         }
       }
@@ -386,26 +388,26 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "DISPLAY"
+          title: strings.t("studio.display")
           ChoiceChips {
             Layout.fillWidth: true
-            label: "Map the pen to"
+            label: strings.t("studio.mapThePenTo")
             enabled: root.configReady
-            options: Model.monitorOptions(root.daemon ? root.daemon.monitors : [], root.configReady ? root.config.pen.output : "")
+            options: Model.monitorOptions(root.daemon ? root.daemon.monitors : [], root.configReady ? root.config.pen.output : "", "", strings.t)
             value: root.configReady ? String(root.config.pen.output) : ""
             onChosen: function(v) { root.svc.setPen("output", v) }
           }
           ChoiceChips {
             Layout.fillWidth: true
-            label: "Orientation"
+            label: strings.t("studio.orientation")
             enabled: root.configReady
             options: Model.orientationOptions()
             value: root.configReady ? String(root.config.pen.transform) : "0"
             onChosen: function(v) { root.svc.setPen("transform", Number(v)) }
           }
           ToggleRow {
-            label: "Left-handed"
-            description: "Turn the pen input 180° for use with the left hand"
+            label: strings.t("studio.leftHanded")
+            description: strings.t("studio.turnThePenInput180")
             enabled: root.configReady
             checked: root.configReady && root.config.pen.left_handed === true
             onToggled: root.svc.setPen("left_handed", !checked)
@@ -414,13 +416,13 @@ Item {
 
         StudioCard {
           Layout.fillWidth: true
-          title: "ACTIVE AREA (mm, 0 = full area)"
+          title: strings.t("studio.activeAreaMm0Full")
           Repeater {
             model: [
-              { label: "Width", setting: "active_area_size", axis: 0 },
-              { label: "Height", setting: "active_area_size", axis: 1 },
-              { label: "Left offset", setting: "active_area_position", axis: 0 },
-              { label: "Top offset", setting: "active_area_position", axis: 1 }
+              { label: strings.t("studio.width"), setting: "active_area_size", axis: 0 },
+              { label: strings.t("studio.height"), setting: "active_area_size", axis: 1 },
+              { label: strings.t("studio.leftOffset"), setting: "active_area_position", axis: 0 },
+              { label: strings.t("studio.topOffset"), setting: "active_area_position", axis: 1 }
             ]
             delegate: StepperRow {
               label: modelData.label
@@ -453,29 +455,29 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "SURFACE DIAL"
-          trailing: root.svc ? Model.stateText(root.svc.dial) : ""
+          title: strings.t("studio.surfaceDial")
+          trailing: root.svc ? Model.stateText(root.svc.dial, strings.t) : ""
           RowLayout {
             Layout.fillWidth: true
             Message {
-              text: root.daemon ? Model.dialStateText(root.daemon.dial) : ""
+              text: root.daemon ? Model.dialStateText(root.daemon.dial, strings.t) : ""
               color: root.daemon && root.daemon.dial && root.daemon.dial.error ? root.urgent : root.dim
             }
             ActionButton {
               visible: !!(root.daemon && root.daemon.dial && root.daemon.dial.connected)
-              text: "Test haptic"
+              text: strings.t("studio.testHaptic")
               onClicked: root.svc.testHaptic()
             }
           }
           Message {
             visible: text !== ""
-            text: root.daemon ? Model.appModeText(root.daemon.dial) : ""
+            text: root.daemon ? Model.appModeText(root.daemon.dial, strings.t) : ""
           }
         }
 
         StudioCard {
           Layout.fillWidth: true
-          title: "CURRENT MODE"
+          title: strings.t("studio.currentMode")
           GridLayout {
             Layout.fillWidth: true
             columns: 2
@@ -485,7 +487,7 @@ Item {
               model: root.dialReady ? root.config.dial.modes : []
               delegate: Rectangle {
                 id: modeTile
-                readonly property var info: Model.dialModeInfo(modelData)
+                readonly property var info: Model.dialModeInfo(modelData, strings.t)
                 readonly property bool current: !!(root.daemon && root.daemon.dial && root.daemon.dial.mode === modelData)
                 Layout.fillWidth: true
                 Layout.preferredHeight: Style.space(58)
@@ -526,9 +528,9 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "WHEEL MENU (hold the Dial to choose)"
+          title: strings.t("studio.wheelMenuHoldTheDial")
           Repeater {
-            model: Model.dialModeRows(root.dialReady ? root.config.dial.modes : [])
+            model: Model.dialModeRows(root.dialReady ? root.config.dial.modes : [], strings.t)
             delegate: RowLayout {
               Layout.fillWidth: true
               spacing: Style.space(8)
@@ -589,56 +591,56 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "FEEL"
+          title: strings.t("studio.feel")
           ToggleRow {
-            label: "Use the Dial"
-            description: "surfaced reads the Dial and runs the modes"
+            label: strings.t("studio.useTheDial")
+            description: strings.t("studio.useTheDialHint")
             enabled: root.dialReady
             checked: root.dialReady && root.config.dial.enabled === true
             onToggled: root.svc.setDial("enabled", !checked)
           }
           ToggleRow {
-            label: "Radial menu"
-            description: "Hold to open a ring of modes. Off: hold goes to the next mode."
+            label: strings.t("studio.radialMenu")
+            description: strings.t("studio.holdToOpenARing")
             enabled: root.dialReady
             checked: root.dialReady && root.config.dial.menu === true
             onToggled: root.svc.setDial("menu", !checked)
           }
           ToggleRow {
-            label: "Haptics"
-            description: "A click at each detent, and a buzz when the mode changes"
+            label: strings.t("studio.haptics")
+            description: strings.t("studio.aClickAtEachDetent")
             enabled: root.dialReady
             checked: root.dialReady && root.config.dial.haptics === true
             onToggled: root.svc.setDial("haptics", !checked)
           }
           ChoiceChips {
             Layout.fillWidth: true
-            label: "Hold time"
+            label: strings.t("studio.holdTime")
             enabled: root.dialReady
-            options: Model.holdOptions(root.dialReady ? root.config.dial.hold_ms : 500)
+            options: Model.holdOptions(root.dialReady ? root.config.dial.hold_ms : 500, strings.t)
             value: root.dialReady ? String(root.config.dial.hold_ms) : "500"
             onChosen: function(v) { root.svc.setDial("hold_ms", Number(v)) }
           }
           StepperRow {
-            label: "Clicks per turn"; from: 6; to: 360; stepSize: 6
+            label: strings.t("studio.clicksPerTurn"); from: 6; to: 360; stepSize: 6
             enabled: root.dialReady
             value: root.dialReady ? Number(root.config.dial.detents) : 36
             onChanged: function(v) { root.svc.setDial("detents", v) }
           }
           StepperRow {
-            label: "Volume step"; from: 1; to: 25; suffix: "%"
+            label: strings.t("studio.volumeStep"); from: 1; to: 25; suffix: "%"
             enabled: root.dialReady
             value: root.dialReady ? Number(root.config.dial.volume_step) : 2
             onChanged: function(v) { root.svc.setDial("volume_step", v) }
           }
           StepperRow {
-            label: "Brightness step"; from: 1; to: 25; suffix: "%"
+            label: strings.t("studio.brightnessStep"); from: 1; to: 25; suffix: "%"
             enabled: root.dialReady
             value: root.dialReady ? Number(root.config.dial.brightness_step) : 2
             onChanged: function(v) { root.svc.setDial("brightness_step", v) }
           }
           StepperRow {
-            label: "Scroll lines per click"; from: 1; to: 10
+            label: strings.t("studio.scrollLinesPerClick"); from: 1; to: 10
             enabled: root.dialReady
             value: root.dialReady ? Number(root.config.dial.scroll_lines) : 1
             onChanged: function(v) { root.svc.setDial("scroll_lines", v) }
@@ -647,10 +649,10 @@ Item {
 
         StudioCard {
           Layout.fillWidth: true
-          title: "APP MODES"
+          title: strings.t("studio.appModes")
           ToggleRow {
-            label: "Modes for each app"
-            description: "On: an app with a rule starts in its own mode"
+            label: strings.t("studio.modesForEachApp")
+            description: strings.t("studio.onAnAppWithA")
             enabled: root.dialReady
             checked: root.dialReady && root.config.dial.app_modes === true
             onToggled: root.svc.setDial("app_modes", !checked)
@@ -673,13 +675,13 @@ Item {
                   elide: Text.ElideRight
                 }
                 ActionButton {
-                  text: "Delete"
+                  text: strings.t("common.delete")
                   onClicked: root.svc.setAppRules(Model.removeAppRule(root.config.dial.app_rules, index))
                 }
               }
               ChoiceChips {
                 Layout.fillWidth: true
-                options: Model.allDialModeOptions()
+                options: Model.allDialModeOptions(strings.t)
                 value: String(modelData.mode)
                 onChosen: function(v) { root.svc.setAppRules(Model.setAppRuleMode(root.config.dial.app_rules, index, v)) }
               }
@@ -693,13 +695,13 @@ Item {
             readonly property string focused: root.daemon && root.daemon.dial ? String(root.daemon.dial.window_class || "") : ""
             ActionButton {
               primary: true
-              text: addRule.focused === "" ? "No app has focus" : "Add the last focused app: " + addRule.focused
+              text: addRule.focused === "" ? strings.t("studio.noAppHasFocus") : strings.t("studio.addTheLastFocusedApp").arg(addRule.focused)
               enabled: addRule.focused !== "" && root.dialReady && !Model.hasAppRule(root.config.dial.app_rules, addRule.focused)
               onClicked: root.svc.addAppRule(addRule.focused)
             }
             CommandField {
-              placeholder: "Window class, for example firefox"
-              buttonText: "Add"
+              placeholder: strings.t("studio.windowClassForExampleFirefox")
+              buttonText: strings.t("common.add")
               onSubmitted: function(t) { root.svc.addAppRule(t) }
               onFocusReleased: root.focusRestoreRequested()
             }
@@ -708,22 +710,22 @@ Item {
 
         StudioCard {
           Layout.fillWidth: true
-          title: "CUSTOM MODE"
+          title: strings.t("studio.customMode")
           Message {
             visible: !!(root.svc && root.svc.customNeedsCommand)
-            text: "Enter at least one command, then save it. The custom mode then goes on."
+            text: strings.t("studio.enterAtLeastOneCommand")
             color: root.urgent
           }
           Repeater {
             model: [
-              { key: "clockwise", label: "Turn clockwise" },
-              { key: "counterclockwise", label: "Turn counterclockwise" },
-              { key: "press", label: "Press" }
+              { key: "clockwise", label: strings.t("studio.turnClockwise") },
+              { key: "counterclockwise", label: strings.t("studio.turnCounterclockwise") },
+              { key: "press", label: strings.t("studio.press") }
             ]
             delegate: CommandField {
               label: modelData.label
               text: root.dialReady ? String(root.config.dial.custom[modelData.key] || "") : ""
-              placeholder: "for example: wtype -k Right"
+              placeholder: strings.t("studio.forExampleWtypeKRight")
               onSubmitted: function(t) { root.svc.setCustomCommand(modelData.key, t) }
               onFocusReleased: root.focusRestoreRequested()
             }
@@ -744,7 +746,7 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "TOUCHSCREEN (iptsd)"
+          title: strings.t("studio.touchscreenIptsd")
           Message {
             visible: text !== ""
             text: root.svc ? root.svc.touchProblem : ""
@@ -756,30 +758,30 @@ Item {
             color: root.urgent
           }
           ToggleRow {
-            label: "Touchscreen"
-            description: "Off: the screen ignores all touch. The pen still works."
+            label: strings.t("studio.touchscreen")
+            description: strings.t("studio.offTheScreenIgnoresAll")
             enabled: !!(root.svc && root.svc.touchUsable && !root.svc.touchBusy)
             checked: !!(root.svc && root.svc.touch && root.svc.touch.settings.touchscreen === true)
             onToggled: root.svc.setTouch("touchscreen")
           }
           ToggleRow {
-            label: "Palm rejection"
-            description: "Ignore all touch while a palm is on the screen"
+            label: strings.t("studio.palmRejection")
+            description: strings.t("studio.ignoreAllTouchWhileA")
             enabled: !!(root.svc && root.svc.touchUsable && !root.svc.touchBusy)
             checked: !!(root.svc && root.svc.touch && root.svc.touch.settings.disable_on_palm === true)
             onToggled: root.svc.setTouch("disable_on_palm")
           }
           ToggleRow {
-            label: "Off near the pen"
-            description: "Ignore all touch while the pen is near the screen"
+            label: strings.t("studio.offNearThePen")
+            description: strings.t("studio.ignoreAllTouchWhileThe")
             enabled: !!(root.svc && root.svc.touchUsable && !root.svc.touchBusy)
             checked: !!(root.svc && root.svc.touch && root.svc.touch.settings.disable_on_stylus === true)
             onToggled: root.svc.setTouch("disable_on_stylus")
           }
           Message {
             text: root.svc && root.svc.touchBusy
-              ? "Waiting for the password dialog…"
-              : "Each change asks for your password, then restarts iptsd. The settings apply to all users of this computer."
+              ? strings.t("studio.waitingForThePasswordDialog")
+              : strings.t("studio.touchPasswordNote")
           }
         }
       }
@@ -787,12 +789,12 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "DISPLAY"
+          title: strings.t("studio.display")
           ChoiceChips {
             Layout.fillWidth: true
-            label: "Map touch to"
+            label: strings.t("studio.mapTouchTo")
             enabled: root.configReady
-            options: Model.monitorOptions(root.daemon ? root.daemon.monitors : [], root.configReady ? root.config.touch.output : "", "Automatic")
+            options: Model.monitorOptions(root.daemon ? root.daemon.monitors : [], root.configReady ? root.config.touch.output : "", strings.t("studio.automatic"), strings.t)
             value: root.configReady ? String(root.config.touch.output) : ""
             onChosen: function(v) { root.svc.setTouchOutput(v) }
           }
@@ -812,7 +814,7 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "ACCESSORIES"
+          title: strings.t("studio.accessories")
           trailing: root.svc ? root.svc.accessories.length + (root.svc.accessories.length === 1 ? " accessory" : " accessories") : ""
           Repeater {
             model: root.svc ? root.svc.accessories : []
@@ -865,7 +867,7 @@ Item {
                     elide: Text.ElideRight
                   }
                   Text {
-                    text: Model.accessoryStatus(modelData)
+                    text: Model.accessoryStatus(modelData, strings.t)
                     textFormat: Text.PlainText
                     color: accessory.low ? root.urgent : root.fg
                     font.family: Style.font.family
@@ -888,9 +890,9 @@ Item {
                 }
                 Text {
                   Layout.fillWidth: true
-                  text: [modelData.model || "", modelData.source,
-                         modelData.battery < 0 && modelData.lastBattery >= 0 ? "Last " + modelData.lastBattery + "%" : "",
-                         modelData.updated ? Model.updatedText(modelData.updated, root.svc.nowMs) : ""]
+                  text: [modelData.modelKey ? strings.t(modelData.modelKey, modelData.model) : (modelData.model || ""), modelData.source,
+                         modelData.battery < 0 && modelData.lastBattery >= 0 ? strings.t("studio.lastBattery").arg(I18n.formatNumber(modelData.lastBattery)) : "",
+                         modelData.updated ? Model.updatedText(modelData.updated, root.svc.nowMs, strings.t) : ""]
                         .filter(function(part) { return part !== "" }).join(" · ")
                   textFormat: Text.PlainText
                   color: root.dim
@@ -903,7 +905,7 @@ Item {
           }
           Message {
             visible: !!(root.svc && root.svc.accessories.length === 0)
-            text: "No paired accessory found. Pair it in the Bluetooth settings."
+            text: strings.t("studio.noPairedAccessoryFoundPair")
           }
         }
       }
@@ -911,7 +913,7 @@ Item {
       PageColumn {
         StudioCard {
           Layout.fillWidth: true
-          title: "DEVICE"
+          title: strings.t("studio.deviceTitle")
           RowLayout {
             Layout.fillWidth: true
             spacing: Style.space(14)
@@ -933,10 +935,10 @@ Item {
             ColumnLayout {
               Layout.fillWidth: true
               spacing: Style.space(6)
-              InfoRow { label: "Model"; value: root.deviceData ? root.deviceData.product : "" }
-              InfoRow { label: "Maker"; value: root.deviceData ? root.deviceData.vendor : "" }
+              InfoRow { label: strings.t("studio.model"); value: root.deviceData ? root.deviceData.product : "" }
+              InfoRow { label: strings.t("studio.maker"); value: root.deviceData ? root.deviceData.vendor : "" }
               InfoRow {
-                label: "Firmware (UEFI)"
+                label: strings.t("studio.firmwareUefi")
                 value: root.deviceData ? root.deviceData.firmware + (root.deviceData.firmwareDate ? " (" + root.deviceData.firmwareDate + ")" : "") : ""
               }
             }
@@ -945,26 +947,26 @@ Item {
 
         StudioCard {
           Layout.fillWidth: true
-          title: "BATTERY"
-          InfoRow { label: "Charge"; value: root.svc ? root.svc.batteryText : "" }
-          InfoRow { label: "Health"; value: root.batteryHealth.text }
+          title: strings.t("studio.battery")
+          InfoRow { label: strings.t("studio.charge"); value: root.svc ? root.svc.batteryText : "" }
+          InfoRow { label: strings.t("studio.health"); value: root.batteryHealth.text }
           InfoRow {
-            label: "Capacity"
+            label: strings.t("studio.capacity")
             value: root.batteryData && root.batteryData.full > 0
-              ? (root.batteryData.full / 1e6).toFixed(1) + " of " + (root.batteryData.design / 1e6).toFixed(1) + " Wh" : ""
+              ? strings.t("studio.capacityValue").arg(I18n.formatNumber(root.batteryData.full / 1e6, 1)).arg(I18n.formatNumber(root.batteryData.design / 1e6, 1)) : ""
           }
-          InfoRow { label: "Charge cycles"; value: root.batteryData && root.batteryData.cycles >= 0 ? String(root.batteryData.cycles) : "" }
+          InfoRow { label: strings.t("studio.chargeCycles"); value: root.batteryData && root.batteryData.cycles >= 0 ? String(root.batteryData.cycles) : "" }
         }
 
         StudioCard {
           id: powerCard
           Layout.fillWidth: true
-          title: "POWER MODE (TLP)"
+          title: strings.t("studio.powerModeTlp")
           readonly property bool tlp: !!(root.svc && root.svc.deviceInfo && root.svc.deviceInfo.power && root.svc.deviceInfo.power.tlp)
           ChoiceChips {
             Layout.fillWidth: true
             enabled: powerCard.tlp && !!(root.svc && !root.svc.powerBusy)
-            options: Model.POWER_PROFILES
+            options: Model.powerProfiles(strings.t)
             value: root.svc ? root.svc.powerProfile : ""
             onChosen: function(v) { root.svc.setPowerProfile(v) }
           }
@@ -975,14 +977,14 @@ Item {
           }
           Message {
             text: !powerCard.tlp
-              ? "TLP is not available, so the power mode cannot change here."
-              : (root.svc && root.svc.powerBusy ? "Waiting for the password dialog…" : "Each change asks for your password. TLP keeps the mode until the power source changes.")
+              ? strings.t("studio.tlpIsNotAvailableSo")
+              : (root.svc && root.svc.powerBusy ? strings.t("studio.waitingForThePasswordDialog") : strings.t("studio.powerPasswordNote"))
           }
         }
 
         StudioCard {
           Layout.fillWidth: true
-          title: "REFRESH RATE (" + (root.svc ? root.svc.displayMonitor : "") + ")"
+          title: strings.t("studio.refreshRate").arg(root.svc ? root.svc.displayMonitor : "")
           ChoiceChips {
             Layout.fillWidth: true
             enabled: !!(root.svc && !root.svc.displayBusy)
@@ -1002,12 +1004,12 @@ Item {
 
         StudioCard {
           Layout.fillWidth: true
-          title: "SCREEN ROTATION (" + (root.svc ? root.svc.displayMonitor : "") + ")"
+          title: strings.t("studio.screenRotation").arg(root.svc ? root.svc.displayMonitor : "")
           ChoiceChips {
             Layout.fillWidth: true
             enabled: !!(root.svc && !root.svc.displayBusy)
             options: [
-              { value: "0", label: "Normal" }, { value: "1", label: "90\u00b0" },
+              { value: "0", label: strings.t("studio.normal") }, { value: "1", label: "90\u00b0" },
               { value: "2", label: "180\u00b0" }, { value: "3", label: "270\u00b0" }
             ]
             value: root.svc ? String(root.svc.rotationValue) : "0"
@@ -1019,7 +1021,7 @@ Item {
             color: root.urgent
           }
           Message {
-            text: "The pen and touch input turn with the screen. The rotation stays locked: the panel applies it again after a Hyprland reload."
+            text: strings.t("studio.thePenAndTouchInput")
           }
         }
       }
@@ -1047,38 +1049,38 @@ Item {
 
         StudioCard {
           Layout.fillWidth: true
-          title: "PRESSURE CURVE"
-          trailing: Math.round(testPad.lastPressure * 100) + "% now"
+          title: strings.t("studio.pressureCurve")
+          trailing: strings.t("studio.pressureNow").arg(I18n.formatNumber(Math.round(testPad.lastPressure * 100)))
           CurveGraph {
             curve: function(x) { return Model.pressureWidth(1, x, root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.1) }
             inputs: [root.svc ? root.svc.penFirmness : 1, root.svc ? root.svc.penMinWidth : 0.1]
             marker: testPad.lastPressure > 0 ? testPad.lastPressure : -1
           }
-          Message { text: "Across: how hard you press. Up: the line width." }
+          Message { text: strings.t("studio.acrossHowHardYouPress") }
           TouchSlider {
             Layout.fillWidth: true
-            label: "Firmness"
+            label: strings.t("studio.firmness")
             minimumValue: 40
             maximumValue: 400
             value: root.svc ? Math.round(root.svc.penFirmness * 100) : 100
-            valueText: !root.svc ? "" : root.svc.penFirmness < 0.85 ? "Soft" : root.svc.penFirmness > 1.25 ? "Firm" : "Normal"
+            valueText: !root.svc ? "" : root.svc.penFirmness < 0.85 ? strings.t("studio.soft") : root.svc.penFirmness > 1.25 ? strings.t("studio.firm") : strings.t("studio.normal")
             onValueMoved: function(v) { root.svc.setPenFeel("firmness", v / 100) }
           }
           TouchSlider {
             Layout.fillWidth: true
-            label: "Lightest line"
+            label: strings.t("studio.lightestLine")
             minimumValue: 2
             maximumValue: 60
             value: root.svc ? Math.round(root.svc.penMinWidth * 100) : 10
-            valueText: value + "% of the width"
+            valueText: strings.t("studio.percentOfWidth").arg(I18n.formatNumber(value))
             onValueMoved: function(v) { root.svc.setPenFeel("minWidth", v / 100) }
           }
         }
 
         StudioCard {
           Layout.fillWidth: true
-          title: "TILT CURVE"
-          trailing: Math.round(testPad.tiltAngle) + "\u00b0 now"
+          title: strings.t("studio.tiltCurve")
+          trailing: strings.t("studio.tiltNow").arg(I18n.formatNumber(Math.round(testPad.tiltAngle)))
           CurveGraph {
             tint: ThemeColors.cyan
             // Up: the width with the lean, from 1x (bottom) to 6x (top).
@@ -1092,44 +1094,44 @@ Item {
           }
           Message {
             text: testPad.tiltError === "" || testPad.tiltError === "waiting"
-              ? "Across: the lean, 0\u00b0 to 90\u00b0. Up: how much wider the line gets (to 6\u00d7). Start the shading above the angle of your normal grip."
-              : "Tilt is not available: " + testPad.tiltError + "."
+              ? strings.t("studio.acrossTheLean0To")
+              : strings.t("studio.tiltIsNotAvailable").arg(testPad.tiltError)
           }
           TouchSlider {
             Layout.fillWidth: true
-            label: "Shading"
+            label: strings.t("studio.shading")
             minimumValue: 0
             maximumValue: 500
             accentRole: "green"
             value: root.svc ? Math.round(root.svc.penTiltShade * 100) : 200
-            valueText: value === 0 ? "Off" : "up to " + ((value + 100) / 100).toFixed(1) + "\u00d7"
+            valueText: value === 0 ? strings.t("studio.off") : strings.t("studio.upToTimes").arg(I18n.formatNumber((value + 100) / 100, 1))
             onValueMoved: function(v) { root.svc.setPenFeel("tiltShade", v / 100) }
           }
           TouchSlider {
             Layout.fillWidth: true
-            label: "Shading starts at"
+            label: strings.t("studio.shadingStartsAt")
             minimumValue: 0
             maximumValue: 75
             accentRole: "green"
             value: root.svc ? Math.round(root.svc.penTiltStartAngle) : 40
-            valueText: value + "\u00b0 lean"
+            valueText: strings.t("studio.degreesLean").arg(I18n.formatNumber(value))
             onValueMoved: function(v) { root.svc.setPenFeel("tiltStartAngle", v) }
           }
           TouchSlider {
             Layout.fillWidth: true
-            label: "Full shade at"
+            label: strings.t("studio.fullShadeAt")
             minimumValue: 20
             maximumValue: 85
             accentRole: "green"
             value: root.svc ? Math.round(root.svc.penTiltFullAngle) : 70
-            valueText: value + "\u00b0 lean"
+            valueText: strings.t("studio.degreesLean").arg(I18n.formatNumber(value))
             onValueMoved: function(v) { root.svc.setPenFeel("tiltFullAngle", v) }
           }
           RowLayout {
             Layout.fillWidth: true
             Message {
               Layout.fillWidth: true
-              text: "The values change the panel's Scratchpad only. Hyprland has no pressure curve for other apps."
+              text: strings.t("studio.theValuesChangeThePanel")
             }
             Rectangle {
               Layout.preferredWidth: resetText.implicitWidth + Style.space(24)
@@ -1141,7 +1143,7 @@ Item {
               Text {
                 id: resetText
                 anchors.centerIn: parent
-                text: "Reset"
+                text: strings.t("studio.reset")
                 textFormat: Text.PlainText
                 color: root.fg
                 font.family: Style.font.family

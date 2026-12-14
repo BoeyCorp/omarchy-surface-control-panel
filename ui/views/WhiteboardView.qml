@@ -15,6 +15,8 @@ import "../../model/BoardModel.js" as Board
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var surfaceService: null
   signal focusRestoreRequested()
 
@@ -157,9 +159,9 @@ Item {
       Layout.minimumWidth: root.narrow ? 0 : Style.space(340)
       Layout.fillHeight: !root.narrow
       Layout.preferredHeight: root.narrow ? Style.space(260) : -1
-      title: "TO-DO"
+      title: strings.t("board.toDo")
       fillBody: true
-      trailing: TodoModel.summary(root.tasks)
+      trailing: TodoModel.summary(root.tasks, strings.t)
 
       // A new task: type, then Enter or Add.
       RowLayout {
@@ -202,7 +204,7 @@ Item {
             anchors.fill: taskInput
             verticalAlignment: Text.AlignVCenter
             visible: taskInput.text === "" && !taskInput.activeFocus
-            text: "Add a task…"
+            text: strings.t("board.addATask")
             textFormat: Text.PlainText
             color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.4)
             font.family: Style.font.family
@@ -227,7 +229,7 @@ Item {
           Text {
             id: addText
             anchors.centerIn: parent
-            text: "Add"
+            text: strings.t("common.add")
             textFormat: Text.PlainText
             color: Color.accent
             font.family: Style.font.family
@@ -319,7 +321,7 @@ Item {
               Layout.preferredWidth: implicitWidth
               Layout.preferredHeight: Style.space(36)
               idleText: "✕"
-              armedText: "Delete?"
+              armedText: strings.t("common.deleteConfirm")
               idleTint: Color.urgent
               armedTint: Color.urgent
               minIdleWidth: Style.space(36)
@@ -338,7 +340,7 @@ Item {
         Text {
           anchors.centerIn: parent
           visible: root.tasks.length === 0
-          text: "No tasks yet.\nType one above and tap Add."
+          text: strings.t("board.noTasksYetNtypeOne")
           textFormat: Text.PlainText
           horizontalAlignment: Text.AlignHCenter
           color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.45)
@@ -353,8 +355,8 @@ Item {
         Layout.preferredWidth: implicitWidth
         Layout.preferredHeight: Style.space(40)
         radius: Style.space(8)
-        idleText: "Clear done"
-        armedText: "Clear done?"
+        idleText: strings.t("board.clearDone")
+        armedText: strings.t("board.clearDoneConfirm")
         idleTint: root.fg
         armedTint: Color.urgent
         idleFillAlpha: 0.06
@@ -559,7 +561,7 @@ Item {
         spacing: Style.space(12)
 
         Text {
-          text: "Board"
+          text: strings.t("dock.board.short")
           textFormat: Text.PlainText
           color: root.fg
           font.family: Style.font.family
@@ -595,8 +597,8 @@ Item {
         Text {
           Layout.fillWidth: true
           text: root.boardIndex && root.boardIndex.boards.length <= 1
-            ? "This is the only board: Delete clears it."
-            : "Delete removes the board and its drawing."
+            ? strings.t("board.thisIsTheOnlyBoard")
+            : strings.t("board.deleteRemovesTheBoardAnd")
           textFormat: Text.PlainText
           wrapMode: Text.WordWrap
           color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6)
@@ -612,8 +614,8 @@ Item {
             Layout.preferredWidth: implicitWidth
             Layout.preferredHeight: Style.space(44)
             radius: Style.space(8)
-            idleText: "Delete"
-            armedText: "Delete?"
+            idleText: strings.t("common.delete")
+            armedText: strings.t("common.deleteConfirm")
             idleTint: Color.urgent
             armedTint: Color.urgent
             horizontalPadding: Style.space(32)
@@ -639,7 +641,7 @@ Item {
             Text {
               id: cancelBtnText
               anchors.centerIn: parent
-              text: "Cancel"
+              text: strings.t("common.cancel")
               textFormat: Text.PlainText
               color: root.fg
               font.family: Style.font.family
@@ -659,7 +661,7 @@ Item {
             Text {
               id: saveBtnText
               anchors.centerIn: parent
-              text: "Save"
+              text: strings.t("common.save")
               textFormat: Text.PlainText
               color: Color.accent
               font.family: Style.font.family

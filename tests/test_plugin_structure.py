@@ -433,5 +433,100 @@ class TestPluginStructure(unittest.TestCase):
         return sorted(qml_files)
 
 
+class TestOmarchyPluginContract(unittest.TestCase):
+    """The checks of `omarchy plugin validate`, so CI fails on what the shell rejects."""
+
+    KIND_ENTRY_POINTS = {
+        "bar": "bar",
+        "bar-widget": "barWidget",
+        "menu": "menu",
+        "overlay": "overlay",
+        "panel": "panel",
+        "service": "service",
+    }
+    SECTIONS = {"left", "centerBegin", "center", "centerEnd", "tray", "right"}
+
+    def setUp(self) -> None:
+        with open(os.path.join(PROJECT_ROOT, "manifest.json"), "r", encoding="utf-8") as f:
+            self.manifest = json.load(f)
+
+    def test_schema_version_and_required_fields(self) -> None:
+        self.assertIs(type(self.manifest.get("schemaVersion")), int)
+        self.assertEqual(self.manifest["schemaVersion"], 1)
+        for field in ("id", "name", "version", "kinds", "entryPoints"):
+            self.assertIn(field, self.manifest)
+
+    def test_id_is_valid_and_not_reserved(self) -> None:
+        plugin_id = self.manifest["id"]
+        self.assertRegex(plugin_id, r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        self.assertNotIn("..", plugin_id)
+        self.assertFalse(plugin_id.startswith("omarchy."))
+
+    def test_each_kind_has_its_entry_point(self) -> None:
+        kinds = self.manifest["kinds"]
+        self.assertIsInstance(kinds, list)
+        self.assertGreater(len(kinds), 0)
+        for kind in kinds:
+            key = self.KIND_ENTRY_POINTS.get(kind)
+            if key:
+                self.assertIn(key, self.manifest["entryPoints"], f"kind '{kind}' needs entryPoints.{key}")
+
+    def test_entry_points_are_safe(self) -> None:
+        for rel_path in self.manifest["entryPoints"].values():
+            self.assertTrue(rel_path)
+            self.assertNotIn("\n", rel_path)
+            self.assertFalse(rel_path.startswith("/"))
+            self.assertNotIn("..", rel_path)
+            self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, rel_path)))
+
+    def test_default_section(self) -> None:
+        section = self.manifest.get("barWidget", {}).get("defaultSection")
+        if section is not None:
+            self.assertIn(section, self.SECTIONS)
+
+    def test_no_symlinks_in_plugin_folder(self) -> None:
+        for root, dirs, files in os.walk(PROJECT_ROOT):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for name in dirs + files:
+                path = os.path.join(root, name)
+                self.assertFalse(os.path.islink(path), f"symlinks are not allowed in a plugin folder: {path}")
+
+    def test_english_catalog_has_every_used_key(self) -> None:
+        with open(os.path.join(PROJECT_ROOT, "i18n", "en.json"), "r", encoding="utf-8") as f:
+            catalog = json.load(f)
+        key_re = r'"([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)"'
+        used: set[str] = set()
+        model_text: dict[str, str] = {}
+        for folder in ("ui", "services", "model"):
+            for root, _, files in os.walk(os.path.join(PROJECT_ROOT, folder)):
+                for name in files:
+                    if not name.endswith((".qml", ".js")):
+                        continue
+                    with open(os.path.join(root, name), "r", encoding="utf-8") as f:
+                        source = f.read()
+                    for call in re.findall(r"strings\.tn?\((.*)\)", source):
+                        used.update(re.findall(key_re, call))
+                    # The JS models: tr(t, "key", "English", ...).
+                    for key, english in re.findall(r'\btr\(t, "([^"]+)", "((?:[^"\\]|\\.)*)"', source):
+                        used.add(key)
+                        model_text[key] = json.loads('"' + english + '"')
+        # Keys built from ids.
+        for tab in ("home", "calendar", "deck", "board", "studio"):
+            used.update({f"dock.{tab}", f"dock.{tab}.short"})
+        self.assertEqual(sorted(used - set(catalog)), [])
+        # The English fallback in a model must be the text of the catalog.
+        for key, english in model_text.items():
+            self.assertEqual(catalog[key], english, key)
+
+    def test_catalog_strings_are_plain_text(self) -> None:
+        with open(os.path.join(PROJECT_ROOT, "i18n", "en.json"), "r", encoding="utf-8") as f:
+            catalog = json.load(f)
+        for key, value in catalog.items():
+            forms = value.values() if isinstance(value, dict) else [value]
+            for text in forms:
+                self.assertIsInstance(text, str, key)
+                self.assertNotRegex(text, r"<[A-Za-z/]", f"{key} looks like markup")
+
+
 if __name__ == "__main__":
     unittest.main()

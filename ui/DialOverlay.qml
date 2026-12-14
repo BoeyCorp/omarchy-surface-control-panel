@@ -20,6 +20,8 @@ import "../model/SurfaceModel.js" as Model
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
+
   // services/SurfaceDaemon.qml, shared with the rest of the panel.
   property var client: null
 
@@ -197,7 +199,9 @@ Item {
           width: root.layout.arc ? root.innerRadius : parent.width - Style.space(24)
           horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
-          text: root.modes.length > root.selected ? root.modes[root.selected].label : ""
+          // The daemon sends English labels; the catalog has one for each mode id.
+          text: root.modes.length > root.selected
+            ? strings.t("surface.dialMode." + root.modes[root.selected].id, root.modes[root.selected].label) : ""
           font.family: Style.font.family
           font.pixelSize: Style.font.title
           color: Color.popups.text

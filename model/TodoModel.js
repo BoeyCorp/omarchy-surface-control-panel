@@ -1,5 +1,15 @@
 .pragma library
 
+// The text functions take an optional last argument `t`: the panel's
+// Translations.t(key, english). Without it, the text stays English (the tests).
+// %1, %2, ... in the text take the extra arguments.
+function tr(t, key, english) {
+  var text = typeof t === "function" ? t(key, english) : english
+  for (var i = 3; i < arguments.length; i++)
+    text = String(text).split("%" + (i - 2)).join(String(arguments[i]))
+  return text
+}
+
 // The to-do list of the Whiteboard tab. Pure functions on a list of tasks
 // ({id, text, done, createdMs, doneMs}); each returns a new list. The view
 // saves the list to todo.json.
@@ -76,9 +86,9 @@ function sorted(tasks) {
 }
 
 // "3 open • 2 done", or "No tasks".
-function summary(tasks) {
+function summary(tasks, t) {
   var list = normalize(tasks)
-  if (list.length === 0) return "No tasks"
-  var done = list.filter(function(t) { return t.done }).length
-  return (list.length - done) + " open • " + done + " done"
+  if (list.length === 0) return tr(t, "todo.noTasks", "No tasks")
+  var done = list.filter(function(task) { return task.done }).length
+  return tr(t, "todo.summary", "%1 open • %2 done", list.length - done, done)
 }

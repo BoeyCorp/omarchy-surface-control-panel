@@ -67,9 +67,36 @@ Native Quickshell services give PipeWire audio, Hyprland workspaces, UPower batt
 
 ## Installation & Usage
 
+This repository is an Omarchy shell plugin: `manifest.json` is at the root, and `omarchy plugin validate .` passes. Install it in one of two ways.
+
+**As a git plugin** (the standard Omarchy method):
+
+```bash
+omarchy plugin add https://github.com/BoeyCorp/omarchy-surface-control-panel.git --enable
+omarchy plugin update boeycorp.surface-panel    # later updates
+```
+
+`omarchy plugin add` does not run install scripts. The panel still opens and moves to `targetWorkspace`. For the window rule (pin to `eDP-1`, fully opaque) and the `surfaced` daemon, run `install.sh` from the plugin folder once:
+
+```bash
+~/.config/omarchy/plugins/boeycorp.surface-panel/install.sh --with-daemon
+```
+
+**From a local checkout** (for development): `install.sh` links the checkout into `~/.config/omarchy/plugins/`. Each save reloads the plugin.
+
 ```bash
 ./install.sh
 ```
+
+If the plugin folder is already a real folder (from `omarchy plugin add`), `install.sh` does not replace it.
+
+### Translations
+
+All the text of the panel, the bar widget and the notifications is in [`i18n/en.json`](i18n/en.json). The shell reads it through `Translations`, so the text follows the language from Setup › Region › Language without a restart. To add a language, add a file with its Omarchy language code (for example `de.json`, `pt-BR.json`). A missing key falls back to English.
+
+- The text functions in `model/*.js` take an optional last argument `t` (the `Translations.t` of the view). Without it, they return English, as in the node tests.
+- Brand names (Microsoft 365, Teams, Tailscale, Bluetooth, Claude Code, Codex), units, the tile badges, log output and the window title stay in English. The Hyprland window rule finds the panel by its title.
+- `tests/test_plugin_structure.py` fails when code uses a key that `en.json` does not have.
 
 Optional: configure a Microsoft 365 published calendar ICS URL (Outlook Web → Settings → Calendar → Shared calendars → Publish a calendar → ICS link). The live `omaoutlook` session works without it.
 

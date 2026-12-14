@@ -6,6 +6,8 @@ import "../theme"
 Rectangle {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var eventData: ({})
   signal openClicked(var eventData)
   signal joinClicked(string teamsUrl)
@@ -26,8 +28,8 @@ Rectangle {
     if (!(mins > 0)) return ""
     var h = Math.floor(mins / 60)
     var m = mins % 60
-    if (h === 0) return m + " min"
-    return m === 0 ? (h + " h") : (h + " h " + m + " min")
+    if (h === 0) return strings.t("cal.minutes").arg(m)
+    return m === 0 ? strings.t("cal.hours").arg(h) : strings.t("cal.hoursMinutes").arg(h).arg(m)
   }
 
   readonly property string dayText: {
@@ -113,7 +115,7 @@ Rectangle {
         Text {
           id: allDayBadgeText
           anchors.centerIn: parent
-          text: "ALL DAY"
+          text: strings.t("agenda.allDay")
           textFormat: Text.PlainText
           color: Color.accent
           font.family: Style.font.family
@@ -131,7 +133,7 @@ Rectangle {
 
       Text {
         Layout.fillWidth: true
-        text: String((root.eventData && root.eventData.title) || "Untitled Event")
+        text: String((root.eventData && root.eventData.title) || strings.t("cal.untitledEvent"))
         textFormat: Text.PlainText
         color: Color.foreground
         font.family: Style.font.family
@@ -146,7 +148,7 @@ Rectangle {
           var parts = []
           if (root.dayText) parts.push(root.dayText)
           if (root.durationText) parts.push(root.durationText)
-          if (root.statusText && root.statusText !== "BUSY") parts.push(root.statusText)
+          if (root.statusText && root.statusText !== "BUSY") parts.push(strings.t("event.status." + root.statusText.toLowerCase(), root.statusText))
           if (root.teamsUrl !== "") parts.push("Teams")
           return parts.join(" • ")
         }
@@ -172,7 +174,7 @@ Rectangle {
       Text {
         visible: root.organizer !== ""
         Layout.fillWidth: true
-        text: "Organizer: " + root.organizer
+        text: strings.t("agenda.organizer").arg(root.organizer)
         textFormat: Text.PlainText
         color: Color.foreground
         opacity: 0.8
@@ -209,7 +211,7 @@ Rectangle {
 
       Text {
         anchors.centerIn: parent
-        text: "JOIN"
+        text: strings.t("agenda.join")
         textFormat: Text.PlainText
         color: Color.foreground
         font.family: Style.font.family
@@ -233,7 +235,7 @@ Rectangle {
       Layout.preferredWidth: implicitWidth
       Layout.preferredHeight: Style.space(32)
       idleText: "✕"
-      armedText: "Delete?"
+      armedText: strings.t("common.deleteConfirm")
       idleTint: root.urgentColor
       armedTint: root.urgentColor
       minIdleWidth: Style.space(32)

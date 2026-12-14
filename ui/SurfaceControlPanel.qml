@@ -10,6 +10,8 @@ import "../services"
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
+
   property var shell: null
   property var manifest: null
 
@@ -219,7 +221,7 @@ Item {
     onFileChanged: if (!deckSaveCooldown.running) root.reloadDeck()
     onSaveFailed: function(error) {
       Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
-        "Deck not saved", "Could not write " + root.userDeckPath])
+        strings.t("notify.deckNotSaved"), strings.t("notify.couldNotWrite").arg(root.userDeckPath)])
     }
   }
 

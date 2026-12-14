@@ -16,6 +16,8 @@ import "../../model/SurfaceModel.js" as SurfaceModel
 ColumnLayout {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   // The SurfaceService: its pen feel values (the Scratchpad curves) set the
   // pressure and tilt curves. Without it, the defaults apply.
   property var svc: null
@@ -55,7 +57,7 @@ ColumnLayout {
 
     ChoiceChips {
       width: implicitWidth
-      options: [{ value: "3", label: "Fine" }, { value: "6", label: "Medium" }, { value: "12", label: "Bold" }]
+      options: [{ value: "3", label: strings.t("ink.fine") }, { value: "6", label: strings.t("ink.medium") }, { value: "12", label: strings.t("ink.bold") }]
       value: String(root.strokeWidth)
       onChosen: function(v) { root.strokeWidth = Number(v) }
     }
@@ -63,7 +65,7 @@ ColumnLayout {
     ChoiceChips {
       visible: root.curveChips && !!root.svc
       width: implicitWidth
-      options: [{ value: "0.6", label: "Soft" }, { value: "1", label: "Normal" }, { value: "1.8", label: "Firm" }]
+      options: [{ value: "0.6", label: strings.t("studio.soft") }, { value: "1", label: strings.t("home.state.normal") }, { value: "1.8", label: strings.t("studio.firm") }]
       value: String(root.firmness)
       onChosen: function(v) { root.svc.setPenFeel("firmness", Number(v)) }
     }
@@ -71,7 +73,7 @@ ColumnLayout {
     ChoiceChips {
       visible: root.curveChips && !!root.svc
       width: implicitWidth
-      options: [{ value: "0", label: "Tilt off" }, { value: "1", label: "Shade" }, { value: "2", label: "Broad" }]
+      options: [{ value: "0", label: strings.t("ink.tiltOff") }, { value: "1", label: strings.t("ink.shade") }, { value: "2", label: strings.t("ink.broad") }]
       value: String(root.tiltShade)
       onChosen: function(v) { root.svc.setPenFeel("tiltShade", Number(v)) }
     }
@@ -109,7 +111,7 @@ ColumnLayout {
       Text {
         id: undoText
         anchors.centerIn: parent
-        text: "Undo"
+        text: strings.t("ink.undo")
         textFormat: Text.PlainText
         color: root.fg
         font.family: Style.font.family
@@ -127,8 +129,8 @@ ColumnLayout {
     ConfirmActionButton {
       width: implicitWidth
       height: Style.space(38)
-      idleText: "Clear"
-      armedText: "Clear?"
+      idleText: strings.t("ink.clear")
+      armedText: strings.t("ink.clearConfirm")
       idleTint: root.fg
       armedTint: Color.urgent
       idleFillAlpha: 0.07
@@ -148,7 +150,7 @@ ColumnLayout {
       Text {
         id: saveText
         anchors.centerIn: parent
-        text: "Save PNG"
+        text: strings.t("ink.savePng")
         textFormat: Text.PlainText
         color: Color.accent
         font.family: Style.font.family
@@ -187,7 +189,7 @@ ColumnLayout {
       if (!path) return
       if (code !== 0) {
         Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
-          "Note not saved", "Could not create " + root.notesDir])
+          strings.t("notify.noteNotSaved"), strings.t("notify.couldNotCreate").arg(root.notesDir)])
         return
       }
       // Grab the card, not the canvas: the canvas is transparent, so a PNG of
@@ -195,7 +197,8 @@ ColumnLayout {
       paper.grabToImage(function(result) {
         var ok = result.saveToFile(path)
         Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
-          ok ? "Note saved" : "Note not saved", ok ? path : ("Could not write " + path)])
+          ok ? strings.t("notify.noteSaved") : strings.t("notify.noteNotSaved"),
+          ok ? path : strings.t("notify.couldNotWrite").arg(path)])
       })
     }
   }
@@ -397,7 +400,7 @@ ColumnLayout {
       anchors.centerIn: parent
       width: parent.width - Style.space(24)
       visible: ink.strokeCount === 0
-      text: "Draw here with the Surface Pen. Press harder for a thicker line."
+      text: strings.t("ink.drawHereWithTheSurface")
         + (root.tiltShade > 0 && root.tiltError === "" ? "\nLean the pen to shade with its side." : "")
         + "\nTurn the pen over to erase."
       textFormat: Text.PlainText
@@ -513,7 +516,7 @@ ColumnLayout {
       id: pressureGauge
       Layout.fillWidth: true
       Layout.fillHeight: true
-      title: "PEN PRESSURE"
+      title: strings.t("ink.penPressure")
       valueText: Math.round(root.lastPressure * 100) + "%"
       tint: Color.accent
     }
@@ -522,13 +525,13 @@ ColumnLayout {
       id: tiltGauge
       Layout.fillWidth: true
       Layout.fillHeight: true
-      title: "PEN TILT"
+      title: strings.t("ink.penTilt")
       valueText: root.tiltError === "" ? Math.round(root.tiltAngle) + "\u00b0" : "\u2014"
       tint: ThemeColors.cyan
       note: root.tiltError === "no-access" || root.tiltError === "old-daemon"
-        ? "Tilt needs the updated omarchy-surface package (run packaging/install-local.sh)."
-        : root.tiltError === "no-device" ? "No pen with tilt was found."
-        : root.tiltError === "no-daemon" ? "Tilt needs the surfaced daemon, which is not running." : ""
+        ? strings.t("ink.tiltNeedsUpdate")
+        : root.tiltError === "no-device" ? strings.t("ink.tiltNoDevice")
+        : root.tiltError === "no-daemon" ? strings.t("ink.tiltNoDaemon") : ""
     }
 
     // The lean direction: the dot moves from the centre toward the side the

@@ -3,6 +3,27 @@
 // Pure helpers for the Surface panel. No QML types here, so test/model.test.mjs
 // can run this file in Node.
 
+// The text functions take an optional last argument `t`: the panel's
+// Translations.t(key, english). Without it, the text stays English (the tests).
+// %1, %2, ... in the text take the extra arguments.
+function tr(t, key, english) {
+  var text = typeof t === "function" ? t(key, english) : english
+  for (var i = 3; i < arguments.length; i++)
+    text = String(text).split("%" + (i - 2)).join(String(arguments[i]))
+  return text
+}
+
+// A copy of a list of options with each label translated. `keyOf` gives the
+// catalog key of an option.
+function trList(t, list, keyOf) {
+  return list.map(function(o) {
+    var copy = {}
+    for (var k in o) copy[k] = o[k]
+    copy.label = tr(t, keyOf(o), o.label)
+    return copy
+  })
+}
+
 var PEN_NAME = "Surface Pen"
 var DIAL_NAME = "Surface Dial"
 // Bluetooth names: "Surface Pen", "Surface Slim Pen", "Surface Slim Pen 2",
@@ -45,24 +66,24 @@ var BUTTONS = [
   { key: "hold", label: "Hold" }
 ]
 
-function actionOptions() {
-  return ACTIONS.slice()
+function actionOptions(t) {
+  return trList(t, ACTIONS, function(o) { return "surface.action." + o.value })
 }
 
 function orientationOptions() {
   return ORIENTATIONS.slice()
 }
 
-function buttons() {
-  return BUTTONS.slice()
+function buttons(t) {
+  return trList(t, BUTTONS, function(o) { return "surface.button." + o.key })
 }
 
 // Dropdown options for `pen.output`. A configured monitor that is not
 // connected stays in the list, so the dropdown never shows a blank value.
 // `emptyLabel` names the empty value: "All monitors" for the pen. For touch,
 // the empty value lets Hyprland pick the monitor of the touchscreen.
-function monitorOptions(monitors, current, emptyLabel) {
-  var options = [{ value: "", label: emptyLabel || "All monitors" }]
+function monitorOptions(monitors, current, emptyLabel, t) {
+  var options = [{ value: "", label: emptyLabel || tr(t, "surface.allMonitors", "All monitors") }]
   var list = monitors || []
   var found = current === "" || current === undefined || current === null
   for (var i = 0; i < list.length; i++) {
@@ -105,9 +126,9 @@ function accessoryState(kind, inputDevices, btDevices) {
   }
 }
 
-function stateText(state) {
-  if (!state.paired && !state.awake) return "Not paired"
-  var text = state.awake ? "Connected" : "Asleep"
+function stateText(state, t) {
+  if (!state.paired && !state.awake) return tr(t, "surface.notPaired", "Not paired")
+  var text = state.awake ? tr(t, "surface.connected", "Connected") : tr(t, "surface.asleep", "Asleep")
   if (state.battery >= 0) text += " · " + state.battery + "%"
   return text
 }
@@ -116,19 +137,19 @@ function isLow(state, threshold) {
   return state.battery >= 0 && state.battery <= threshold
 }
 
-function heroMeta(daemonReady, pen, dial) {
-  if (!daemonReady) return "surfaced is not running"
-  return "Pen " + shortState(pen) + " · Dial " + shortState(dial)
+function heroMeta(daemonReady, pen, dial, t) {
+  if (!daemonReady) return tr(t, "surface.daemonNotRunning", "surfaced is not running")
+  return tr(t, "surface.heroMeta", "Pen %1 · Dial %2", shortState(pen, t), shortState(dial, t))
 }
 
-function shortState(state) {
-  if (!state.paired && !state.awake) return "not paired"
+function shortState(state, t) {
+  if (!state.paired && !state.awake) return tr(t, "surface.short.notPaired", "not paired")
   if (state.battery >= 0) return state.battery + "%"
-  return state.awake ? "connected" : "asleep"
+  return state.awake ? tr(t, "surface.short.connected", "connected") : tr(t, "surface.short.asleep", "asleep")
 }
 
-function tooltip(daemonReady, pen, dial) {
-  return "Surface — " + heroMeta(daemonReady, pen, dial)
+function tooltip(daemonReady, pen, dial, t) {
+  return tr(t, "surface.tooltip", "Surface — %1", heroMeta(daemonReady, pen, dial, t))
 }
 
 // The value to show for a top button: a gesture whose action the user just
@@ -189,24 +210,29 @@ var HOLD_TIMES = [
   { value: "1000", label: "1 s" }
 ]
 
-function dialModeInfo(id) {
-  for (var i = 0; i < DIAL_MODES.length; i++)
-    if (DIAL_MODES[i].id === id) return DIAL_MODES[i]
+function dialModeInfo(id, t) {
+  for (var i = 0; i < DIAL_MODES.length; i++) {
+    var m = DIAL_MODES[i]
+    if (m.id === id)
+      return { id: m.id, icon: m.icon,
+               label: tr(t, "surface.dialMode." + m.id, m.label),
+               hint: tr(t, "surface.dialMode." + m.id + ".hint", m.hint) }
+  }
   return { id: String(id), label: String(id), icon: "", hint: "" }
 }
 
 // One row for each mode: the modes in use first, in their order, then the
 // other modes in the default order.
-function dialModeRows(modes) {
+function dialModeRows(modes, t) {
   var list = modes || []
   var rows = []
   for (var i = 0; i < list.length; i++) {
-    var info = dialModeInfo(list[i])
+    var info = dialModeInfo(list[i], t)
     rows.push({ id: info.id, label: info.label, icon: info.icon, hint: info.hint, enabled: true, position: i, count: list.length })
   }
   for (var j = 0; j < DIAL_MODES.length; j++) {
     if (list.indexOf(DIAL_MODES[j].id) !== -1) continue
-    var m = DIAL_MODES[j]
+    var m = dialModeInfo(DIAL_MODES[j].id, t)
     rows.push({ id: m.id, label: m.label, icon: m.icon, hint: m.hint, enabled: false, position: -1, count: list.length })
   }
   return rows
@@ -237,8 +263,8 @@ function moveDialMode(modes, id, delta) {
   return list
 }
 
-function dialModeOptions(modes) {
-  return (modes || []).map(function(id) { return { value: id, label: dialModeInfo(id).label } })
+function dialModeOptions(modes, t) {
+  return (modes || []).map(function(id) { return { value: id, label: dialModeInfo(id, t).label } })
 }
 
 // The custom mode needs at least one command before it can go on.
@@ -250,24 +276,25 @@ function customHasCommand(config) {
   })
 }
 
-function dialStateText(dial) {
-  if (!dial) return "Unknown"
+function dialStateText(dial, t) {
+  if (!dial) return tr(t, "surface.unknown", "Unknown")
   if (dial.error) return String(dial.error)
-  if (!dial.connected) return "Asleep. Turn the Dial to wake it."
-  return dial.haptics_available ? "Connected" : "Connected, no haptics (check the udev rule)"
+  if (!dial.connected) return tr(t, "surface.dialAsleep", "Asleep. Turn the Dial to wake it.")
+  return dial.haptics_available ? tr(t, "surface.connected", "Connected")
+    : tr(t, "surface.dialNoHaptics", "Connected, no haptics (check the udev rule)")
 }
 
 // Hold time options. A value from a hand edit stays in the list.
-function holdOptions(current) {
-  var options = HOLD_TIMES.slice()
+function holdOptions(current, t) {
+  var options = trList(t, HOLD_TIMES, function(o) { return o.value === "0" ? "surface.off" : "" })
   var value = String(current)
   if (!options.some(function(o) { return o.value === value }))
     options.push({ value: value, label: value + " ms" })
   return options
 }
 
-function allDialModeOptions() {
-  return DIAL_MODES.map(function(m) { return { value: m.id, label: m.label } })
+function allDialModeOptions(t) {
+  return DIAL_MODES.map(function(m) { return { value: m.id, label: dialModeInfo(m.id, t).label } })
 }
 
 function hasAppRule(rules, cls) {
@@ -297,9 +324,9 @@ function setAppRuleMode(rules, index, mode) {
 }
 
 // The status line for app modes, for example "Scroll, from the rule for firefox".
-function appModeText(dial) {
+function appModeText(dial, t) {
   if (!dial || !dial.app_mode) return ""
-  return dialModeInfo(dial.app_mode).label + ", from the rule for " + dial.window_class
+  return tr(t, "surface.appModeText", "%1, from the rule for %2", dialModeInfo(dial.app_mode, t).label, dial.window_class)
 }
 
 var TOUCH_HELPER = "/usr/lib/omarchy-surface/surface-iptsd-helper"
@@ -324,19 +351,19 @@ function touchCommand(settings, key, value) {
 }
 
 // Why the touch toggles cannot work, or "" if they can.
-function touchProblem(touch) {
-  if (!touch) return "Reading the touchscreen state…"
-  if (!touch.iptsd_installed) return "iptsd is not installed, so these settings have no effect. Install it from the linux-surface repository."
-  if (!touch.helper_installed) return "The helper " + touch.helper + " is not installed. Install the omarchy-surface package."
-  if (!touch.iptsd_running) return "iptsd is not running. The settings start when iptsd starts."
+function touchProblem(touch, t) {
+  if (!touch) return tr(t, "surface.touchReading", "Reading the touchscreen state…")
+  if (!touch.iptsd_installed) return tr(t, "surface.iptsdMissing", "iptsd is not installed, so these settings have no effect. Install it from the linux-surface repository.")
+  if (!touch.helper_installed) return tr(t, "surface.helperMissing", "The helper %1 is not installed. Install the omarchy-surface package.", touch.helper)
+  if (!touch.iptsd_running) return tr(t, "surface.iptsdStopped", "iptsd is not running. The settings start when iptsd starts.")
   return ""
 }
 
 // pkexec exit codes: 126 = the password dialog was canceled, 127 = not authorized.
-function touchExitText(code) {
+function touchExitText(code, t) {
   if (code === 0) return ""
-  if (code === 126 || code === 127) return "Not changed: the password dialog was canceled or the password was wrong."
-  return "The helper failed (exit code " + code + "). Run `omarchy-surface touch` in a terminal for details."
+  if (code === 126 || code === 127) return tr(t, "surface.passwordCanceled", "Not changed: the password dialog was canceled or the password was wrong.")
+  return tr(t, "surface.helperFailed", "The helper failed (exit code %1). Run `omarchy-surface touch` in a terminal for details.", code)
 }
 
 // Item spacing in the arc layout, as in the Windows on-screen Dial menu. If
@@ -435,10 +462,10 @@ function layoutPoint(layout, index, radius) {
 }
 
 // The daemon is missing or stopped. `installed`: the surfaced binary exists.
-function daemonProblem(installed) {
+function daemonProblem(installed, t) {
   return installed
-    ? "surfaced is not running. Start it here, or run: systemctl --user enable --now surfaced"
-    : "The surfaced daemon is not installed. Install it here: the panel builds the omarchy-surface package from its own packaging/ folder."
+    ? tr(t, "surface.daemonStopped", "surfaced is not running. Start it here, or run: systemctl --user enable --now surfaced")
+    : tr(t, "surface.daemonMissing", "The surfaced daemon is not installed. Install it here: the panel builds the omarchy-surface package from its own packaging/ folder.")
 }
 
 // `installScript`: packaging/install-local.sh in this plugin. It builds the
@@ -462,8 +489,9 @@ var BUTTON_PRESETS = [
 
 // The choices for one top-button gesture: the daemon actions, then presets.
 // The current value is the preset id when the stored command matches one.
-function buttonChoices() {
-  return ACTIONS.concat(BUTTON_PRESETS.map(function(p) { return { value: p.value, label: p.label } }))
+function buttonChoices(t) {
+  return trList(t, ACTIONS.concat(BUTTON_PRESETS.map(function(p) { return { value: p.value, label: p.label } })),
+                function(o) { return "surface.action." + o.value })
 }
 
 function buttonChoiceValue(config, key, editingCommand) {
@@ -499,7 +527,7 @@ var ACCESSORY_NAMES = [
   { match: /slim pen 2/i, art: "slim-pen-2", model: "" },
   { match: /slim pen/i, art: "slim-pen", model: "" },
   { match: /surface pen/i, art: "pen", model: "" },
-  { match: COMPATIBLE_PEN_RE, art: "pen", model: "Third-party pen" },
+  { match: COMPATIBLE_PEN_RE, art: "pen", model: "Third-party pen", modelKey: "surface.thirdPartyPen" },
   { match: /dial/i, art: "dial", model: "" },
   { match: /mouse/i, art: "mouse", model: "" },
   { match: /headphones?/i, art: "headphones", model: "" },
@@ -514,7 +542,8 @@ function accessoryArt(name, ids) {
   }
   var text = String(name || "")
   for (var i = 0; i < ACCESSORY_NAMES.length; i++)
-    if (ACCESSORY_NAMES[i].match.test(text)) return { art: ACCESSORY_NAMES[i].art, model: ACCESSORY_NAMES[i].model }
+    if (ACCESSORY_NAMES[i].match.test(text))
+      return { art: ACCESSORY_NAMES[i].art, model: ACCESSORY_NAMES[i].model, modelKey: ACCESSORY_NAMES[i].modelKey || "" }
   return { art: "generic", model: "" }
 }
 
@@ -572,7 +601,7 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     names[name.toLowerCase()] = true
     var upArt = accessoryArt(name, null)
     out.push({ key: key, name: name, source: "UPower", connected: true, address: "",
-               art: upArt.art, model: upArt.model,
+               art: upArt.art, model: upArt.model, modelKey: upArt.modelKey || "",
                battery: Math.round(Number(d.percentage || 0) * 100), updated: (seen && seen[key]) || 0,
                lastBattery: _seenBattery(seen, name) })
   }
@@ -590,7 +619,7 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
     // A pen's Bluetooth link (top button, battery) sleeps when idle; the
     // `seen` map keeps the last level, by name.
     out.push({ key: btKey, name: btName, source: "Bluetooth", connected: !!b.connected,
-               address: String(b.address || ""), art: btArt.art, model: btArt.model,
+               address: String(b.address || ""), art: btArt.art, model: btArt.model, modelKey: btArt.modelKey || "",
                battery: b.connected && level > 0 ? level : -1, updated: (seen && seen[btKey]) || 0,
                lastBattery: _seenBattery(seen, btName) })
   }
@@ -604,19 +633,19 @@ function accessoryList(upowerDevices, btDevices, seen, awake, ids) {
 // The state on the right of an accessory row: the battery level, else
 // "Connected" or "Asleep" (paired, the Bluetooth link is off; a press of a
 // button wakes it).
-function accessoryStatus(item) {
+function accessoryStatus(item, t) {
   if (item.battery >= 0) return item.battery + "%"
-  return item.connected ? "Connected" : "Asleep"
+  return item.connected ? tr(t, "surface.connected", "Connected") : tr(t, "surface.asleep", "Asleep")
 }
 
 // "Updated 2 min ago" for an accessory, from the time of the last change.
-function updatedText(updatedMs, nowMs) {
+function updatedText(updatedMs, nowMs, t) {
   if (!updatedMs) return ""
   var minutes = Math.floor((Number(nowMs) - Number(updatedMs)) / 60000)
-  if (minutes < 1) return "Updated just now"
-  if (minutes < 60) return "Updated " + minutes + " min ago"
+  if (minutes < 1) return tr(t, "surface.updatedNow", "Updated just now")
+  if (minutes < 60) return tr(t, "surface.updatedMinutes", "Updated %1 min ago", minutes)
   var hours = Math.floor(minutes / 60)
-  return "Updated " + hours + " h ago"
+  return tr(t, "surface.updatedHours", "Updated %1 h ago", hours)
 }
 
 // Strip ASCII control characters and escape markup metacharacters for safe
@@ -666,12 +695,12 @@ function tiltWidth(width, tiltDeg, shade, fullAngle, startAngle) {
 
 // Battery health from the full and the design capacity, for example
 // {percent: 80, text: "80% of design capacity"}.
-function batteryHealth(full, design) {
+function batteryHealth(full, design, t) {
   var f = Number(full)
   var d = Number(design)
-  if (!(f > 0) || !(d > 0)) return { percent: -1, text: "Unknown" }
+  if (!(f > 0) || !(d > 0)) return { percent: -1, text: tr(t, "surface.unknown", "Unknown") }
   var percent = Math.round(f * 100 / d)
-  return { percent: percent, text: percent + "% of design capacity" }
+  return { percent: percent, text: tr(t, "surface.ofDesignCapacity", "%1% of design capacity", percent) }
 }
 
 var POWER_PROFILES = [
@@ -679,6 +708,10 @@ var POWER_PROFILES = [
   { value: "balanced", label: "Balanced" },
   { value: "performance", label: "Performance" }
 ]
+
+function powerProfiles(t) {
+  return trList(t, POWER_PROFILES, function(o) { return "surface.power." + o.value })
+}
 
 // TLP reports "performance/AC"; the platform profile may be
 // "balanced-performance" or "low-power". Map both to the three choices.

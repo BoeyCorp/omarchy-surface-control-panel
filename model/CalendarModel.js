@@ -2,6 +2,16 @@
 
 // Pure JS date, calendar grid, ISO week, and Microsoft 365 meeting countdown helpers.
 
+// The text functions take an optional last argument `t`: the panel's
+// Translations.t(key, english). Without it, the text stays English (the tests).
+// %1, %2, ... in the text take the extra arguments.
+function tr(t, key, english) {
+  var text = typeof t === "function" ? t(key, english) : english
+  for (var i = 3; i < arguments.length; i++)
+    text = String(text).split("%" + (i - 2)).join(String(arguments[i]))
+  return text
+}
+
 function pad2(n) {
   var v = Math.floor(Math.abs(Number(n) || 0))
   return (v < 10 ? "0" : "") + v
@@ -56,7 +66,7 @@ function buildMonthGrid(year, monthZeroIndexed, selectedDateKey, eventsByDate, t
 }
 
 // Formats a human-readable duration between two epoch timestamps, e.g. "30 min", "1 h", "1 h 30 min".
-function durationText(startMs, endMs) {
+function durationText(startMs, endMs, t) {
   var s = Number(startMs)
   var e = Number(endMs)
   if (!isFinite(s) || !isFinite(e)) return ""
@@ -64,28 +74,28 @@ function durationText(startMs, endMs) {
   if (!(mins > 0)) return ""
   var h = Math.floor(mins / 60)
   var m = mins % 60
-  if (h === 0) return m + " min"
-  return m === 0 ? (h + " h") : (h + " h " + m + " min")
+  if (h === 0) return tr(t, "cal.minutes", "%1 min", m)
+  return m === 0 ? tr(t, "cal.hours", "%1 h", h) : tr(t, "cal.hoursMinutes", "%1 h %2 min", h, m)
 }
 
 // Formats countdown to `startEpochMs` relative to `nowMs`.
-function formatCountdown(startEpochMs, endEpochMs, nowMs) {
+function formatCountdown(startEpochMs, endEpochMs, nowMs, t) {
   var now = Number(nowMs) || Date.now()
   var start = Number(startEpochMs) || 0
   var end = Number(endEpochMs) || 0
   if (!start) return ""
   if (now >= start && (end === 0 || now < end)) {
-    if (end === 0) return "LIVE NOW"
+    if (end === 0) return tr(t, "cal.liveNow", "LIVE NOW")
     var leftMin = Math.max(1, Math.round((end - now) / 60000))
-    return "LIVE NOW • " + leftMin + "M LEFT"
+    return tr(t, "cal.liveNowLeft", "LIVE NOW • %1M LEFT", leftMin)
   }
   var diffMin = Math.round((start - now) / 60000)
-  if (diffMin < 0) return "PAST"
-  if (diffMin === 0) return "STARTING NOW"
-  if (diffMin < 60) return "IN " + diffMin + " MIN"
+  if (diffMin < 0) return tr(t, "cal.past", "PAST")
+  if (diffMin === 0) return tr(t, "cal.startingNow", "STARTING NOW")
+  if (diffMin < 60) return tr(t, "cal.inMinutes", "IN %1 MIN", diffMin)
   var hrs = Math.floor(diffMin / 60)
   var mins = diffMin % 60
-  return mins > 0 ? ("IN " + hrs + "H " + mins + "M") : ("IN " + hrs + "H")
+  return mins > 0 ? tr(t, "cal.inHoursMinutes", "IN %1H %2M", hrs, mins) : tr(t, "cal.inHours", "IN %1H", hrs)
 }
 
 // Calculates progress (0.0 .. 1.0) for a currently live event, 0 otherwise.
@@ -135,21 +145,22 @@ function groupEventsByDate(events) {
 // syncState of the calendar script ("live", "cached (M365)", "error: ...");
 // kind is live | cached | syncing | error | idle. The long error text goes
 // in its own line (syncErrorText), so the pill keeps its size.
-function syncLabel(state, syncing) {
+function syncLabel(state, syncing, t) {
   var s = String(state || "").trim().toLowerCase()
-  if (syncing) return { label: "● Syncing…", kind: "syncing" }
-  if (s.indexOf("error") === 0) return { label: "● Error • Retry", kind: "error" }
-  if (s.indexOf("live") === 0) return { label: "● Live • Sync", kind: "live" }
-  if (s.indexOf("cached") === 0) return { label: "● Cached • Sync", kind: "cached" }
-  return { label: "● Sync", kind: "idle" }
+  if (syncing) return { label: tr(t, "cal.sync.syncing", "● Syncing…"), kind: "syncing" }
+  if (s.indexOf("error") === 0) return { label: tr(t, "cal.sync.error", "● Error • Retry"), kind: "error" }
+  if (s.indexOf("live") === 0) return { label: tr(t, "cal.sync.live", "● Live • Sync"), kind: "live" }
+  if (s.indexOf("cached") === 0) return { label: tr(t, "cal.sync.cached", "● Cached • Sync"), kind: "cached" }
+  return { label: tr(t, "cal.sync.idle", "● Sync"), kind: "idle" }
 }
 
 // The error detail for a failed sync, or "" if the sync did not fail.
-function syncErrorText(state) {
+function syncErrorText(state, t) {
   var s = String(state || "").trim()
   if (s.toLowerCase().indexOf("error") !== 0) return ""
   var detail = s.replace(/^error:?\s*/i, "")
-  return detail ? "Sync failed: " + detail : "Sync failed. The last events stay on screen."
+  return detail ? tr(t, "cal.syncFailedDetail", "Sync failed: %1", detail)
+    : tr(t, "cal.syncFailed", "Sync failed. The last events stay on screen.")
 }
 
 // True for an http(s) URL: the only links that the panel hands to a browser
@@ -226,13 +237,13 @@ function meetingAlertsDue(events, nowMs, leadMinutes, alerted) {
 
 // The text of a meeting alert: {title, body}, for example
 // {title: "Standup", body: "Starts in 2 min • 9:00 AM • Room 4"}.
-function meetingAlertText(ev, nowMs) {
+function meetingAlertText(ev, nowMs, t) {
   var mins = Math.round(((Number(ev.startMs) || 0) - (Number(nowMs) || Date.now())) / 60000)
-  var when = mins > 0 ? "Starts in " + mins + " min" : "Starting now"
+  var when = mins > 0 ? tr(t, "cal.startsIn", "Starts in %1 min", mins) : tr(t, "cal.startingNowAlert", "Starting now")
   var parts = [when]
   if (ev.startText) parts.push(String(ev.startText))
   if (ev.location) parts.push(String(ev.location))
-  return { title: String(ev.title || "Meeting"), body: parts.join(" \u2022 ") }
+  return { title: String(ev.title || tr(t, "cal.meeting", "Meeting")), body: parts.join(" \u2022 ") }
 }
 
 // Finds the next active or upcoming timed event within the next 36 hours.

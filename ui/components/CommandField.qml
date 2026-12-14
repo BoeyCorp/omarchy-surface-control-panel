@@ -6,10 +6,12 @@ import qs.Commons
 RowLayout {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property string label: ""
   property string text: ""
   property string placeholder: ""
-  property string buttonText: "Save"
+  property string buttonText: strings.t("common.save")
   property int maximumLength: 512
   signal submitted(string text)
   signal focusReleased()

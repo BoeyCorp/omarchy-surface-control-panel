@@ -15,6 +15,8 @@ Rectangle {
   signal closeAppRequested()
 
   readonly property bool compact: width < Style.space(980)
+
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
   readonly property var formatLocale: Qt.locale(typeof I18n !== "undefined" && I18n && I18n.formatLocale ? I18n.formatLocale : "en-US")
 
   function switchWorkspaceDirect(wsNum) {
@@ -195,9 +197,8 @@ Rectangle {
         id: penText
         anchors.centerIn: parent
         text: {
-          if (!root.surfaceService) return "Pen"
-          var b = root.surfaceService.penBattery
-          return "Pen " + b + "%"
+          if (!root.surfaceService) return strings.t("header.pen")
+          return strings.t("header.penBattery").arg(I18n.formatNumber(root.surfaceService.penBattery))
         }
         textFormat: Text.PlainText
         color: Color.foreground
@@ -230,9 +231,8 @@ Rectangle {
         id: dialText
         anchors.centerIn: parent
         text: {
-          if (!root.surfaceService) return "Dial"
-          var b = root.surfaceService.dialBattery
-          return "Dial " + b + "%"
+          if (!root.surfaceService) return strings.t("header.dial")
+          return strings.t("header.dialBattery").arg(I18n.formatNumber(root.surfaceService.dialBattery))
         }
         textFormat: Text.PlainText
         color: Color.foreground
@@ -262,8 +262,8 @@ Rectangle {
       Text {
         id: batText
         anchors.centerIn: parent
-        text: (root.systemService && root.systemService.batteryCharging ? "\u26a1 " : "Bat ")
-          + (root.systemService ? root.systemService.batteryPercent : 0) + "%"
+        text: strings.t(root.systemService && root.systemService.batteryCharging ? "header.batteryCharging" : "header.battery")
+          .arg(I18n.formatNumber(root.systemService ? root.systemService.batteryPercent : 0))
         textFormat: Text.PlainText
         color: Color.foreground
         font.family: Style.font.family

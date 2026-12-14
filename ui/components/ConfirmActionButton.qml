@@ -7,8 +7,10 @@ import qs.Commons
 Rectangle {
   id: root
 
-  property string idleText: "Delete"
-  property string armedText: "Delete?"
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
+  property string idleText: strings.t("common.delete")
+  property string armedText: strings.t("common.deleteConfirm")
   property color idleTint: Color.urgent
   property color armedTint: Color.urgent
   property int disarmMs: 3000

@@ -9,8 +9,18 @@ HYPR_MAIN="$HYPR_DIR/hyprland.lua"
 HYPR_RULE_DST="$HYPR_DIR/surface-panel.lua"
 
 mkdir -p "$PLUGINS_DIR"
-ln -sfn "$REPO_DIR" "$PLUGINS_DIR/$PLUGIN_ID"
-echo "[ok] Linked $PLUGINS_DIR/$PLUGIN_ID -> $REPO_DIR"
+PLUGIN_DST="$PLUGINS_DIR/$PLUGIN_ID"
+if [ "$(realpath -m "$PLUGIN_DST")" = "$REPO_DIR" ]; then
+  # Installed with `omarchy plugin add`, or already linked: nothing to link.
+  echo "[ok] Plugin is at $PLUGIN_DST"
+elif [ -e "$PLUGIN_DST" ] && [ ! -L "$PLUGIN_DST" ]; then
+  echo "[!!] $PLUGIN_DST is a real folder (from omarchy plugin add). Remove it first:"
+  echo "     omarchy plugin remove $PLUGIN_ID"
+  exit 1
+else
+  ln -sfn "$REPO_DIR" "$PLUGIN_DST"
+  echo "[ok] Linked $PLUGIN_DST -> $REPO_DIR"
+fi
 
 if [ -d "$HYPR_DIR" ]; then
   cp "$REPO_DIR/config/surface-panel.lua" "$HYPR_RULE_DST"

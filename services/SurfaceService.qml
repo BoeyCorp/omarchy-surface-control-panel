@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import Quickshell.Bluetooth
 import Quickshell.Services.UPower
+import qs.Commons
 import "../model/SurfaceModel.js" as Model
 
 // Surface accessories for the whole panel: the surfaced client (one socket,
@@ -12,6 +13,8 @@ import "../model/SurfaceModel.js" as Model
 // low-battery warnings. Replaces the boeycorp.surface plugin.
 Item {
   id: root
+
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
 
   // Warn (once per drop) when the Pen or the Dial is at or below this level.
   property int lowBattery: 20
@@ -78,7 +81,7 @@ Item {
   readonly property bool dialConnected: dial.awake
   readonly property int dialBattery: dial.battery > 0 ? dial.battery : -1
   readonly property bool lowWarning: Model.isLow(pen, lowBattery) || Model.isLow(dial, lowBattery)
-  readonly property string statusText: Model.tooltip(client.ready, pen, dial)
+  readonly property string statusText: Model.tooltip(client.ready, pen, dial, strings.t)
 
   // Low-battery notifications: once when a level drops to the threshold,
   // again only after it rose 5 points above it (charging).
@@ -90,7 +93,8 @@ Item {
     var notified = root.lowNotified[key] === true
     if (!notified && state.battery <= root.lowBattery) {
       Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "-u", "critical",
-        "--", Model.sanitizeText(state.name) + " battery low", state.battery + "% left. Charge it soon."])
+        "--", strings.t("notify.batteryLow").arg(Model.sanitizeText(state.name)),
+        strings.t("notify.batteryLowBody").arg(I18n.formatNumber(state.battery))])
       var next = Object.assign({}, root.lowNotified)
       next[key] = true
       root.lowNotified = next
@@ -212,7 +216,7 @@ Item {
   property var touch: null
   property bool touchBusy: false
   property string touchError: ""
-  readonly property string touchProblem: Model.touchProblem(touch)
+  readonly property string touchProblem: Model.touchProblem(touch, strings.t)
   readonly property bool touchUsable: touch !== null && touch.iptsd_installed === true && touch.helper_installed === true
 
   function refreshTouch() {
@@ -235,7 +239,7 @@ Item {
     id: touchProc
     onExited: function(exitCode) {
       root.touchBusy = false
-      root.touchError = Model.touchExitText(exitCode)
+      root.touchError = Model.touchExitText(exitCode, strings.t)
       root.refreshTouch()
     }
   }
@@ -382,8 +386,8 @@ Item {
     onExited: function(exitCode) {
       root.powerBusy = false
       root.powerError = exitCode === 0 ? "" : (exitCode === 126 || exitCode === 127
-        ? "Not changed: the password dialog was canceled or the password was wrong."
-        : "tlp failed (exit code " + exitCode + ").")
+        ? strings.t("surface.passwordCanceled")
+        : strings.t("surface.tlpFailed").arg(exitCode))
       root.refreshDeviceInfo()
     }
   }
@@ -433,7 +437,7 @@ Item {
           root.displayError = ""
         }
       } catch (e) {
-        if (code !== 0) root.displayError = "Could not read display info."
+        if (code !== 0) root.displayError = strings.t("surface.displayReadFailed")
       }
       buf = ""
       if (root.displayRefreshQueued) {
@@ -462,7 +466,7 @@ Item {
       try { msg = JSON.parse(buf) } catch (e) {}
       buf = ""
       if (code !== 0 || (msg && msg.error)) {
-        root.displayError = String((msg && (msg.error || msg.result)) || "Failed to set refresh rate.")
+        root.displayError = String((msg && (msg.error || msg.result)) || strings.t("surface.refreshRateFailed"))
       } else {
         root.displayError = ""
       }
@@ -574,7 +578,7 @@ Item {
     onExited: function(code) {
       var msg = {}
       try { msg = JSON.parse(rotateOut.text) || {} } catch (e) {}
-      root.rotationError = code === 0 ? "" : String(msg.error || msg.result || "The rotation failed.")
+      root.rotationError = code === 0 ? "" : String(msg.error || msg.result || strings.t("surface.rotationFailed"))
       if (root.rotationPending) {
         root.applyRotation()
         return

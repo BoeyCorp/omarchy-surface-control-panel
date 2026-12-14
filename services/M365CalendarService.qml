@@ -1,10 +1,13 @@
 import QtQuick 6.11
 import Quickshell
 import Quickshell.Io
+import qs.Commons
 import "../model/CalendarModel.js" as CalendarModel
 
 Item {
   id: root
+
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
 
   property string icsUrl: ""
   onIcsUrlChanged: root.refresh()
@@ -51,7 +54,7 @@ Item {
 
   readonly property var nextUpEvent: CalendarModel.pickNextUpEvent(root.events, root.nowMs)
   readonly property string nextUpCountdown: root.nextUpEvent
-    ? CalendarModel.formatCountdown(root.nextUpEvent.startMs, root.nextUpEvent.endMs, root.nowMs)
+    ? CalendarModel.formatCountdown(root.nextUpEvent.startMs, root.nextUpEvent.endMs, root.nowMs, strings.t)
     : ""
   readonly property real nextUpProgress: root.nextUpEvent
     ? CalendarModel.eventProgress(root.nextUpEvent.startMs, root.nextUpEvent.endMs, root.nowMs)
@@ -286,14 +289,14 @@ Item {
   }
 
   function sendMeetingAlert(ev) {
-    var text = CalendarModel.meetingAlertText(ev, root.nowMs)
+    var text = CalendarModel.meetingAlertText(ev, root.nowMs, strings.t)
     var rawLink = String((ev && (ev.teamsUrl || ev.meetingUrl)) || "").trim()
     var link = (CalendarModel.isTeamsUrl(rawLink) || CalendarModel.isWebUrl(rawLink)) ? rawLink : ""
-    var summary = String(text.title || "Meeting").replace(/[\x00-\x1f\x7f]/g, " ")
+    var summary = String(text.title || strings.t("cal.meeting")).replace(/[\x00-\x1f\x7f]/g, " ")
     var body = root.escapeMarkup(text.body)
     var cmd = ["notify-send", "-a", "Surface Control Panel", "-u", "critical", "-i", "x-office-calendar"]
-    if (link) cmd.push("-A", "join=Join")
-    cmd.push("-A", "open=Open", "--", summary, body)
+    if (link) cmd.push("-A", "join=" + strings.t("notify.join"))
+    cmd.push("-A", "open=" + strings.t("notify.open"), "--", summary, body)
     var endMs = Number(ev && ev.endMs) || 0
     var maxMs = 30 * 60000
     var ttlMs = endMs > root.nowMs ? Math.min(maxMs, Math.max(60000, endMs - root.nowMs)) : maxMs

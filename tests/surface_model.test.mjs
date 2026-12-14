@@ -380,7 +380,7 @@ test("third-party Surface pens count as pens", () => {
   assert.equal(Model.accessoryKind("Apple Pencil"), "")
   assert.equal(Model.isSurfaceAccessory("Pen for Surface", { vendor: "05AC", product: "022C" }), true)
   assert.deepEqual(plain(Model.accessoryArt("Pen for Surface", { vendor: "05AC", product: "022C" })),
-    { art: "pen", model: "Third-party pen" })
+    { art: "pen", model: "Third-party pen", modelKey: "surface.thirdPartyPen" })
 })
 
 test("accessoryState picks the connected pen of two", () => {
@@ -466,4 +466,23 @@ test("touchCommand rejects null settings and unknown keys and supports explicit 
 test("sanitizeText strips control characters and escapes markup", () => {
   assert.equal(Model.sanitizeText("Surface\x00 Pen\n <Pro> & Co\x7f"), "Surface Pen &lt;Pro&gt; &amp; Co")
   assert.equal(Model.sanitizeText(null), "")
+})
+
+test("text functions use the translator and fill the placeholders", () => {
+  const catalog = {
+    "surface.updatedMinutes": "Vor %1 Min. aktualisiert",
+    "surface.heroMeta": "Stift %1 · Dial %2",
+    "surface.connected": "Verbunden",
+    "surface.action.screenshot": "Bildschirmfoto",
+  }
+  const t = (key, english) => catalog[key] || english
+  assert.equal(Model.updatedText(0, 0, t), "")
+  assert.equal(Model.updatedText(1, 5 * 60000 + 1, t), "Vor 5 Min. aktualisiert")
+  assert.equal(Model.heroMeta(true, { paired: true, awake: true, battery: 80 }, { paired: true, awake: true, battery: -1 }, t),
+    "Stift 80% · Dial connected")
+  assert.equal(Model.accessoryStatus({ battery: -1, connected: true }, t), "Verbunden")
+  const screenshot = Model.buttonChoices(t).find((o) => o.value === "screenshot")
+  assert.equal(screenshot.label, "Bildschirmfoto")
+  // Without a translator the text stays English.
+  assert.equal(Model.updatedText(1, 5 * 60000 + 1), "Updated 5 min ago")
 })

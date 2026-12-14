@@ -11,6 +11,8 @@ import "../../model/CalendarModel.js" as CalendarModel
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var calendarService: null
 
   property int viewYear: new Date().getFullYear()
@@ -40,10 +42,11 @@ Item {
   readonly property real gridTopPad: Style.space(8)
   readonly property real dayGap: Style.space(6)
 
-  readonly property var monthNames: [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December"
-  ]
+  readonly property var monthNames: {
+    var names = []
+    for (var i = 0; i < 12; i++) names.push(root.formatLocale.standaloneMonthName(i, Locale.LongFormat))
+    return names
+  }
 
   // ---------- date helpers ----------
 
@@ -70,7 +73,7 @@ Item {
   // "8:30 – 10:30 AM" when both ends share AM/PM, else "11:30 AM – 12:30 PM".
   function compactRange(ev) {
     if (!ev) return ""
-    if (ev.isAllDay === true) return "All day"
+    if (ev.isAllDay === true) return strings.t("cal.allDayRange")
     var s = String(ev.startText || "")
     var e = String(ev.endText || "")
     var sm = s.slice(-2)
@@ -523,8 +526,8 @@ Item {
             Text {
               Layout.fillWidth: true
               text: root.selectedKey === root.todayKey
-                ? "EVENTS TODAY"
-                : "EVENTS • " + root.dateFromKey(root.selectedKey).toLocaleDateString(root.formatLocale, "ddd d MMM").toUpperCase()
+                ? strings.t("cal.eventsToday")
+                : strings.t("cal.events").arg(root.dateFromKey(root.selectedKey).toLocaleDateString(root.formatLocale, "ddd d MMM").toUpperCase())
               textFormat: Text.PlainText
               color: root.accentText
               font.family: Style.font.family
@@ -533,7 +536,7 @@ Item {
               elide: Text.ElideRight
             }
             Text {
-              text: root.dayList.length + (root.dayList.length === 1 ? " event" : " events")
+              text: strings.tn("cal.eventCount", root.dayList.length).arg(I18n.formatNumber(root.dayList.length))
               textFormat: Text.PlainText
               color: root.secondaryText
               font.family: Style.font.family
@@ -575,7 +578,7 @@ Item {
                 }
                 Text {
                   Layout.fillWidth: true
-                  text: String(ev.title || "Untitled Event")
+                  text: String(ev.title || strings.t("cal.untitledEvent"))
                   textFormat: Text.PlainText
                   color: root.fg
                   font.family: Style.font.family
@@ -602,7 +605,7 @@ Item {
             Text {
               anchors.centerIn: parent
               visible: dayListView.count === 0
-              text: "No events on this day."
+              text: strings.t("cal.noEventsOnThisDay")
               textFormat: Text.PlainText
               color: root.secondaryText
               font.family: Style.font.family
@@ -640,7 +643,7 @@ Item {
 
           Text {
             Layout.fillWidth: true
-            text: "MICROSOFT 365 CALENDAR • " + root.weekTitle.toUpperCase()
+            text: strings.t("cal.microsoft365Calendar").arg(root.weekTitle.toUpperCase())
             textFormat: Text.PlainText
             color: root.accentText
             font.family: Style.font.family
@@ -651,7 +654,7 @@ Item {
 
           PillButton {
             readonly property var sync: CalendarModel.syncLabel(root.calendarService ? root.calendarService.syncState : "",
-                                                                 !!(root.calendarService && root.calendarService.syncing))
+                                                                 !!(root.calendarService && root.calendarService.syncing), strings.t)
             label: sync.label
             tint: sync.kind === "live" ? ThemeColors.green
               : sync.kind === "cached" ? ThemeColors.yellow
@@ -660,7 +663,7 @@ Item {
             onTapped: if (root.calendarService) root.calendarService.refresh()
           }
           PillButton {
-            label: "Today"
+            label: strings.t("cal.today")
             filled: root.selectedKey !== root.todayKey
             tint: root.selectedKey !== root.todayKey ? Color.accent : root.fg
             onTapped: {
@@ -674,7 +677,7 @@ Item {
 
         // The detail of a failed sync, in one line under the header.
         Text {
-          readonly property string detail: CalendarModel.syncErrorText(root.calendarService ? root.calendarService.syncState : "")
+          readonly property string detail: CalendarModel.syncErrorText(root.calendarService ? root.calendarService.syncState : "", strings.t)
           visible: detail !== ""
           Layout.fillWidth: true
           text: detail
@@ -762,7 +765,7 @@ Item {
             height: allDayStrip.rowHeight
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignRight
-            text: "All day"
+            text: strings.t("cal.allDay")
             textFormat: Text.PlainText
             color: root.secondaryText
             font.family: Style.font.family
@@ -830,7 +833,7 @@ Item {
 
                     Text {
                       anchors.centerIn: parent
-                      text: "+" + (allDayDay.items.length - allDayDay.shown.length) + " more"
+                      text: strings.t("cal.more").arg(I18n.formatNumber(allDayDay.items.length - allDayDay.shown.length))
                       textFormat: Text.PlainText
                       color: root.fg
                       font.family: Style.font.family
@@ -940,7 +943,7 @@ Item {
 
                         Text {
                           Layout.fillWidth: true
-                          text: String(block.ev.title || "Untitled Event")
+                          text: String(block.ev.title || strings.t("cal.untitledEvent"))
                           textFormat: Text.PlainText
                           color: Color.background
                           font.family: Style.font.family

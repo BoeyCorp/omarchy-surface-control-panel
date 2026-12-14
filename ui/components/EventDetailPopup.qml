@@ -10,6 +10,8 @@ import "../../model/CalendarModel.js" as CalendarModel
 Item {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   property var calendarService: null
   readonly property var ev: calendarService ? calendarService.detailEvent : null
   readonly property bool shown: !!ev
@@ -126,8 +128,8 @@ Item {
     if (!(mins > 0)) return ""
     var h = Math.floor(mins / 60)
     var m = mins % 60
-    if (h === 0) return m + " min"
-    return m === 0 ? (h + " h") : (h + " h " + m + " min")
+    if (h === 0) return strings.t("cal.minutes").arg(m)
+    return m === 0 ? strings.t("cal.hours").arg(h) : strings.t("cal.hoursMinutes").arg(h).arg(m)
   }
 
   readonly property string organizerText: {
@@ -141,25 +143,31 @@ Item {
   readonly property var chips: {
     var list = []
     if (!ev) return list
-    if (ev.isCancelled === true) list.push({ text: "CANCELLED", color: Color.urgent })
+    if (ev.isCancelled === true) list.push({ text: strings.t("event.cancelled"), color: Color.urgent })
     var status = String(ev.status || "")
-    if (status && status !== "BUSY") list.push({ text: status, color: status === "TENTATIVE" ? ThemeColors.magenta : ThemeColors.yellow })
-    if (String(ev.importance || "").toLowerCase() === "high") list.push({ text: "HIGH IMPORTANCE", color: Color.urgent })
-    if (ev.isRecurring === true) list.push({ text: "RECURRING", color: Color.accent })
-    if (teamsUrl !== "") list.push({ text: "TEAMS", color: ThemeColors.green })
+    if (status && status !== "BUSY") list.push({ text: root.statusLabel(status), color: status === "TENTATIVE" ? ThemeColors.magenta : ThemeColors.yellow })
+    if (String(ev.importance || "").toLowerCase() === "high") list.push({ text: strings.t("event.highImportance"), color: Color.urgent })
+    if (ev.isRecurring === true) list.push({ text: strings.t("event.recurring"), color: Color.accent })
+    if (teamsUrl !== "") list.push({ text: strings.t("event.teams"), color: ThemeColors.green })
     var resp = String(ev.response || "")
     // Organizer is already shown in its own row.
     if (resp && resp !== "None" && resp !== "NotResponded" && resp !== "Organizer") list.push({ text: resp.toUpperCase(), color: Color.foreground })
     return list
   }
 
+  // An event status (BUSY, TENTATIVE, OOF, REMINDER, ...) in the panel language.
+  function statusLabel(status) {
+    var s = String(status || "")
+    return strings.t("event.status." + s.toLowerCase(), s)
+  }
+
   function responseLabel(r) {
     var s = String(r || "")
-    if (s === "Accepted") return "Accepted"
-    if (s === "Declined") return "Declined"
-    if (s === "TentativelyAccepted") return "Tentative"
-    if (s === "Organizer") return "Organizer"
-    return "No response"
+    if (s === "Accepted") return strings.t("event.response.accepted")
+    if (s === "Declined") return strings.t("event.response.declined")
+    if (s === "TentativelyAccepted") return strings.t("event.response.tentative")
+    if (s === "Organizer") return strings.t("event.response.organizer")
+    return strings.t("event.response.none")
   }
 
   // Teams join links open in the Teams app; other web and mail links open in
@@ -248,7 +256,7 @@ Item {
 
         Text {
           Layout.fillWidth: true
-          text: String((root.ev && root.ev.title) || "Untitled Event")
+          text: String((root.ev && root.ev.title) || strings.t("cal.untitledEvent"))
           textFormat: Text.PlainText
           color: Color.foreground
           font.family: Style.font.family
@@ -311,10 +319,10 @@ Item {
 
           Repeater {
             model: [
-              { label: "WHEN", value: root.whenText + (root.durationText ? " (" + root.durationText + ")" : ""), rich: "" },
-              { label: "LOCATION", value: String((root.ev && root.ev.location) || ""), rich: root.locationHtml },
-              { label: "ORGANIZER", value: root.organizerText, rich: "" },
-              { label: "CATEGORIES", value: root.categories.join(", "), rich: "" }
+              { label: strings.t("event.when"), value: root.durationText ? strings.t("event.whenDuration").arg(root.whenText).arg(root.durationText) : root.whenText, rich: "" },
+              { label: strings.t("event.location"), value: String((root.ev && root.ev.location) || ""), rich: root.locationHtml },
+              { label: strings.t("event.organizer"), value: root.organizerText, rich: "" },
+              { label: strings.t("event.categories"), value: root.categories.join(", "), rich: "" }
             ]
             delegate: ColumnLayout {
               Layout.fillWidth: true
@@ -350,7 +358,7 @@ Item {
             spacing: Style.space(4)
 
             Text {
-              text: "ATTENDEES (" + root.attendees.length + ")"
+              text: strings.t("event.attendees").arg(I18n.formatNumber(root.attendees.length))
               textFormat: Text.PlainText
               color: Color.accent
               font.family: Style.font.family
@@ -367,7 +375,7 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: String(modelData.name || modelData.email || "")
-                    + (String(modelData.type || "") === "Optional" ? "  (optional)" : "")
+                    + (String(modelData.type || "") === "Optional" ? "  " + strings.t("event.optional") : "")
                   textFormat: Text.PlainText
                   color: Color.foreground
                   font.family: Style.font.family
@@ -394,7 +402,7 @@ Item {
             spacing: 2
 
             Text {
-              text: "DETAILS"
+              text: strings.t("event.details")
               textFormat: Text.PlainText
               color: Color.accent
               font.family: Style.font.family
@@ -403,7 +411,7 @@ Item {
             }
             Text {
               Layout.fillWidth: true
-              text: root.bodyHtml !== "" ? root.sanitizeRichHtml(root.bodyHtml) : (root.bodyText !== "" ? root.bodyText : "No description.")
+              text: root.bodyHtml !== "" ? root.sanitizeRichHtml(root.bodyHtml) : (root.bodyText !== "" ? root.bodyText : strings.t("event.noDescription"))
               color: root.bodyText !== "" || root.bodyHtml !== "" ? Color.foreground : root.secondaryText
               font.family: Style.font.family
               font.pixelSize: Style.font.body
@@ -424,9 +432,9 @@ Item {
         Repeater {
           model: {
             var list = []
-            if (root.teamsUrl !== "") list.push({ label: "▶ Join Teams Meeting", act: "join", primary: true })
-            list.push({ label: "Open in Outlook", act: "outlook", primary: root.teamsUrl === "" })
-            list.push({ label: "Close", act: "close", primary: false })
+            if (root.teamsUrl !== "") list.push({ label: strings.t("event.joinTeams"), act: "join", primary: true })
+            list.push({ label: strings.t("event.openInOutlook"), act: "outlook", primary: root.teamsUrl === "" })
+            list.push({ label: strings.t("event.close"), act: "close", primary: false })
             return list
           }
           delegate: Rectangle {

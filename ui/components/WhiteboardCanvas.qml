@@ -18,6 +18,8 @@ import "../../model/SurfaceModel.js" as SurfaceModel
 ColumnLayout {
   id: root
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../../i18n") }
+
   // The SurfaceService: the pen feel values (pressure and tilt curves) and
   // the daemon (pen tilt).
   property var svc: null
@@ -212,13 +214,14 @@ ColumnLayout {
       if (!path) return
       if (code !== 0) {
         Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
-          "Whiteboard not saved", "Could not create " + root.notesDir])
+          strings.t("notify.boardNotSaved"), strings.t("notify.couldNotCreate").arg(root.notesDir)])
         return
       }
       paper.grabToImage(function(result) {
         var ok = result.saveToFile(path)
         Quickshell.execDetached(["notify-send", "-a", "Surface Control Panel", "--",
-          ok ? "Whiteboard saved" : "Whiteboard not saved", ok ? path : ("Could not write " + path)])
+          ok ? strings.t("notify.boardSaved") : strings.t("notify.boardNotSaved"),
+          ok ? path : strings.t("notify.couldNotWrite").arg(path)])
       })
     }
   }
@@ -284,7 +287,7 @@ ColumnLayout {
     Row {
       spacing: Style.space(6)
       Repeater {
-        model: [{ v: 3, l: "Fine" }, { v: 6, l: "Medium" }, { v: 12, l: "Bold" }]
+        model: [{ v: 3, l: strings.t("ink.fine") }, { v: 6, l: strings.t("ink.medium") }, { v: 12, l: strings.t("ink.bold") }]
         delegate: ToolButton {
           width: implicitWidth
           height: Style.space(40)
@@ -325,7 +328,8 @@ ColumnLayout {
     Row {
       spacing: Style.space(6)
       Repeater {
-        model: [{ v: "plain", l: "Plain" }, { v: "grid", l: "Grid" }, { v: "dots", l: "Dots" }, { v: "lines", l: "Lines" }]
+        model: [{ v: "plain", l: strings.t("canvas.bg.plain") }, { v: "grid", l: strings.t("canvas.bg.grid") },
+                { v: "dots", l: strings.t("canvas.bg.dots") }, { v: "lines", l: strings.t("canvas.bg.lines") }]
         delegate: ToolButton {
           width: implicitWidth
           height: Style.space(40)
@@ -338,14 +342,14 @@ ColumnLayout {
 
     Row {
       spacing: Style.space(6)
-      ToolButton { width: implicitWidth; height: Style.space(40); text: "Undo"; enabled: root.history.undo.length > 0; onClicked: root.undo() }
-      ToolButton { width: implicitWidth; height: Style.space(40); text: "Redo"; enabled: root.history.redo.length > 0; onClicked: root.redo() }
+      ToolButton { width: implicitWidth; height: Style.space(40); text: strings.t("ink.undo"); enabled: root.history.undo.length > 0; onClicked: root.undo() }
+      ToolButton { width: implicitWidth; height: Style.space(40); text: strings.t("canvas.redo"); enabled: root.history.redo.length > 0; onClicked: root.redo() }
       // Clear in two taps. Undo brings the board back.
       ConfirmActionButton {
         width: implicitWidth
         height: Style.space(40)
-        idleText: "Clear"
-        armedText: "Clear?"
+        idleText: strings.t("ink.clear")
+        armedText: strings.t("ink.clearConfirm")
         idleTint: root.fg
         armedTint: Color.urgent
         idleFillAlpha: 0.06
@@ -355,7 +359,7 @@ ColumnLayout {
         enabled: root.history.items.length > 0
         onConfirmed: root.clearBoard()
       }
-      ToolButton { width: implicitWidth; height: Style.space(40); text: "Save PNG"; tint: Color.accent; onClicked: root.save() }
+      ToolButton { width: implicitWidth; height: Style.space(40); text: strings.t("ink.savePng"); tint: Color.accent; onClicked: root.save() }
     }
   }
 
@@ -371,13 +375,13 @@ ColumnLayout {
       Repeater {
         // Nerd Font (Material Design) icons. Line: a minus sign, turned.
         model: [
-          { v: "pen", l: "Pen", i: "\udb80\udfeb" },
-          { v: "marker", l: "Marker", i: "\udb81\ude52" },
-          { v: "eraser", l: "Eraser", i: "\udb80\uddfe" },
-          { v: "line", l: "Line", i: "\udb80\udf74", r: -45, s: 1.6 },
-          { v: "arrow", l: "Arrow", i: "\udb80\udc5c" },
-          { v: "rect", l: "Box", i: "\udb81\udf63" },
-          { v: "ellipse", l: "Circle", i: "\udb81\udf66" }
+          { v: "pen", l: strings.t("canvas.tool.pen"), i: "\udb80\udfeb" },
+          { v: "marker", l: strings.t("canvas.tool.marker"), i: "\udb81\ude52" },
+          { v: "eraser", l: strings.t("canvas.tool.eraser"), i: "\udb80\uddfe" },
+          { v: "line", l: strings.t("canvas.tool.line"), i: "\udb80\udf74", r: -45, s: 1.6 },
+          { v: "arrow", l: strings.t("canvas.tool.arrow"), i: "\udb80\udc5c" },
+          { v: "rect", l: strings.t("canvas.tool.box"), i: "\udb81\udf63" },
+          { v: "ellipse", l: strings.t("canvas.tool.circle"), i: "\udb81\udf66" }
         ]
         delegate: ToolButton {
           Layout.preferredWidth: Style.space(72)
@@ -535,7 +539,7 @@ ColumnLayout {
           anchors.centerIn: parent
           width: parent.width - Style.space(24)
           visible: root.history.items.length === 0 && !root.current
-          text: "Draw with the Surface Pen or a finger. Pick a tool on the left.\nTurn the pen over to erase. The board stays until you clear it."
+          text: strings.t("canvas.drawWithTheSurfacePen")
           textFormat: Text.PlainText
           wrapMode: Text.WordWrap
           horizontalAlignment: Text.AlignHCenter

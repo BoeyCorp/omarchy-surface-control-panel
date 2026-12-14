@@ -7,7 +7,13 @@ HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 HYPR_MAIN="$HYPR_DIR/hyprland.lua"
 HYPR_RULE_DST="$HYPR_DIR/surface-panel.lua"
 
-rm -f "$PLUGINS_DIR/$PLUGIN_ID"
+# install.sh makes a symlink. A folder from `omarchy plugin add` is a git
+# checkout: remove it with `omarchy plugin remove` instead.
+if [ -L "$PLUGINS_DIR/$PLUGIN_ID" ]; then
+  rm -f "$PLUGINS_DIR/$PLUGIN_ID"
+elif [ -d "$PLUGINS_DIR/$PLUGIN_ID" ]; then
+  echo "[!!] $PLUGINS_DIR/$PLUGIN_ID is a git plugin. Remove it with: omarchy plugin remove $PLUGIN_ID"
+fi
 rm -f "$HYPR_RULE_DST"
 
 # Remove the two lines that install.sh added to hyprland.lua: the comment

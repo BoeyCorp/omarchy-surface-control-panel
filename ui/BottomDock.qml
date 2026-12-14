@@ -11,6 +11,8 @@ Rectangle {
   readonly property var tabs: ["home", "calendar", "deck", "board", "studio"]
   readonly property bool compact: width < Style.space(1000)
 
+  Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
+
   function cycleTab(forward) {
     var idx = tabs.indexOf(root.activeTab)
     if (idx === -1) idx = 0
@@ -101,13 +103,9 @@ Rectangle {
     spacing: root.compact ? Style.space(6) : Style.space(8)
 
     Repeater {
-      model: [
-        { id: "home", label: "Dashboard", shortLabel: "Home" },
-        { id: "calendar", label: "Microsoft 365 Calendar", shortLabel: "Calendar" },
-        { id: "deck", label: "Macro Shortcut Deck", shortLabel: "Deck" },
-        { id: "board", label: "Whiteboard & To-Do", shortLabel: "Board" },
-        { id: "studio", label: "Surface & Accessory Settings", shortLabel: "Surface" }
-      ]
+      model: root.tabs.map(function(id) {
+        return { id: id, label: strings.t("dock." + id), shortLabel: strings.t("dock." + id + ".short") }
+      })
 
       delegate: Rectangle {
         Layout.fillWidth: true
